@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+
+# Local dependencies and downloaded browser drivers
+vendor/
+.downloads/
+
+# Build outputs and release artifacts
+build/
+dist/
+release/
+*.spec
+
+# Local settings, logs and browser login data
+.env
+settings.json
+browser-profile/
+*.log
+
+# Test scratch output and local screenshots
+tests/tmp/
+tests/converted_test/
+tests/preview_*.png
+tests/live_*.png
+
+# OS metadata
+.DS_Store
+Thumbs.db

@@ -1,0 +1,980 @@
+"""Tkinter desktop GUI for the dy chat-favorites emoji exporter."""
+
+from __future__ import annotations
+
+from pathlib import Path
+import json
+import os
+import queue
+import threading
+import time
+import traceback
+from typing import Any
+
+import tkinter as tk
+from tkinter import filedialog, messagebox, ttk
+
+from .paths import default_data_dir, default_output_dir, resource_path
+from .pipeline import (
+    APP_NAME,
+    APP_VERSION,
+    ExportConfig,
+    SelectionGate,
+    format_size,
+    worker_main,
+)
+
+
+COLORS = {
+    "bg": "#f4f0ea",
+    "header": "#101828",
+    "card": "#ffffff",
+    "border": "#e6e0d8",
+    "text": "#172033",
+    "muted": "#667085",
+    "accent": "#ff3b5c",
+    "accent_hover": "#e92f50",
+    "accent_light": "#fff0f3",
+    "success": "#138a5b",
+    "success_light": "#eaf8f1",
+    "warn": "#b54708",
+    "error": "#c02626",
+    "chip": "#eef1f5",
+    "log_bg": "#0f172a",
+    "log_fg": "#d9e2f2",
+}
+
+# label, bytes. Exact binary multiples so displayed "4.50 MB" matches the cap.
+SIZE_OPTIONS: list[tuple[str, int]] = [
+    ("约 1 MB", 1 * 1024 * 1024),
+    ("约 2 MB", 2 * 1024 * 1024),
+    ("约 4.5 MB（推荐）", int(4.5 * 1024 * 1024)),
+    ("约 8 MB（更清晰）", 8 * 1024 * 1024),
+]
+
+
+class ExporterApp:
+    def __init__(self, root: tk.Tk, *, data_dir: Path | None = None) -> None:
+        self.root = root
+        self.data_dir = Path(data_dir) if data_dir else default_data_dir()
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.settings_path = self.data_dir / "settings.json"
+
+        self.ui_font = self._pick_font(("Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", "Arial"))
+        self._setup_window()
+        self._load_settings()
+        self._build_styles()
+        self._build_header()
+        self._build_body()
+
+        self.message_queue: queue.Queue[dict[str, Any]] = queue.Queue()
+        self.worker_thread: threading.Thread | None = None
+        self.cancel_event: threading.Event | None = None
+        self.running = False
+        self.last_session_dir: Path | None = None
+        self.last_zip_path: Path | None = None
+        self._current_step = -1
+        self._closing = False
+        self._progress_total = 0
+        self._progress_current = 0
+        self._indeterminate = False
+        self.selection_gate: SelectionGate | None = None
+        self.selection_dialog: tk.Toplevel | None = None
+        self._selection_photos: list[tk.PhotoImage] = []
+        self._selection_vars: list[tk.BooleanVar] = []
+        self._selection_keys: list[str] = []
+        self._selection_cards: list[tk.Frame] = []
+        self._selection_count_var: tk.StringVar | None = None
+        self._selection_confirm_btn: tk.Button | None = None
+        self._selection_clear_btn: tk.Button | None = None
+        self._selection_all_btn: tk.Button | None = None
+
+        self._set_phase_ui("ready")
+        self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.root.bind("<Control-Return>", lambda event: self._start_export())
+        self._poll_queue()
+
+    # ------------------------------------------------------------------ setup
+    def _pick_font(self, candidates: tuple[str, ...]) -> str:
+        try:
+            import tkinter.font as tkfont
+
+            available = set(tkfont.families(self.root))
+            for name in candidates:
+                if name in available:
+                    return name
+        except Exception:
+            pass
+        return "Arial"
+
+    def _setup_window(self) -> None:
+        self.root.title(f"{APP_NAME} v{APP_VERSION}")
+        self.root.configure(bg=COLORS["bg"])
+        try:
+            icon = resource_path("assets/app.ico")
+            if icon.exists():
+                self.root.iconbitmap(default=str(icon))
+        except Exception:
+            pass
+        self.root.minsize(940, 700)
+        w, h = 1060, 790
+        try:
+            sw = self.root.winfo_screenwidth()
+            sh = self.root.winfo_screenheight()
+            x = max(0, (sw - w) // 2)
+            y = max(0, (sh - h) // 2 - 20)
+        except Exception:
+            x, y = 60, 40
+        self.root.geometry(f"{w}x{h}+{x}+{y}")
+
+    def _load_settings(self) -> None:
+        saved: dict[str, Any] = {}
+        try:
+            if self.settings_path.exists():
+                saved = json.loads(self.settings_path.read_text(encoding="utf-8"))
+        except Exception:
+            saved = {}
+        out = saved.get("output_dir")
+        try:
+            out_path = Path(out).expanduser() if out else default_output_dir()
+        except Exception:
+            out_path = default_output_dir()
+        self.output_var = tk.StringVar(value=str(out_path))
+        labels = [x[0] for x in SIZE_OPTIONS]
+        chosen = saved.get("size_label")
+        self.size_var = tk.StringVar(value=chosen if chosen in labels else SIZE_OPTIONS[2][0])
+
+    def _save_settings(self) -> None:
+        try:
+            data = {
+                "output_dir": self.output_var.get().strip(),
+                "size_label": self.size_var.get(),
+            }
+            self.settings_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        except Exception:
+            pass
+
+    def _build_styles(self) -> None:
+        style = ttk.Style(self.root)
+        try:
+            style.theme_use("clam")
+        except Exception:
+            pass
+        style.configure(
+            "Accent.Horizontal.TProgressbar",
+            troughcolor="#e9edf2",
+            background=COLORS["accent"],
+            bordercolor="#e9edf2",
+            lightcolor=COLORS["accent"],
+            darkcolor=COLORS["accent"],
+            thickness=8,
+        )
+        style.configure(
+            "TCombobox",
+            fieldbackground="#ffffff",
+            background="#ffffff",
+            foreground=COLORS["text"],
+            arrowcolor=COLORS["text"],
+            bordercolor=COLORS["border"],
+            lightcolor=COLORS["border"],
+            darkcolor=COLORS["border"],
+            padding=4,
+        )
+        style.map(
+            "TCombobox",
+            fieldbackground=[("readonly", "#ffffff")],
+            selectbackground=[("readonly", "#ffffff")],
+            selectforeground=[("readonly", COLORS["text"])],
+        )
+
+    # ---------------------------------------------------------------- layout
+    def _build_header(self) -> None:
+        header = tk.Frame(self.root, bg=COLORS["header"], height=112)
+        header.pack(fill="x")
+        header.pack_propagate(False)
+        left = tk.Frame(header, bg=COLORS["header"])
+        left.pack(side="left", padx=28, pady=17)
+        badge = tk.Label(
+            left, text="◇", font=(self.ui_font, 12, "bold"),
+            bg=COLORS["accent"], fg="white", width=3,
+        )
+        badge.pack(side="left", padx=(0, 12))
+        text_wrap = tk.Frame(left, bg=COLORS["header"])
+        text_wrap.pack(side="left")
+        tk.Label(
+            text_wrap, text=APP_NAME, font=(self.ui_font, 20, "bold"),
+            bg=COLORS["header"], fg="white",
+        ).pack(anchor="w")
+        tk.Label(
+            text_wrap, text="扫码登录 · 自动打开首个聊天与表情 · 勾选后转成wx/QQ 的 GIF / PNG",
+            font=(self.ui_font, 10), bg=COLORS["header"], fg="#b8c2d3",
+        ).pack(anchor="w", pady=(3, 0))
+        tk.Label(
+            header, text=f"v{APP_VERSION}",
+            font=(self.ui_font, 10, "bold"), bg=COLORS["header"], fg="#667085",
+        ).pack(side="right", padx=28, pady=26, anchor="ne")
+
+    def _card(self, parent: tk.Widget, **kwargs: Any) -> tk.Frame:
+        return tk.Frame(
+            parent, bg=COLORS["card"], highlightthickness=1,
+            highlightbackground=COLORS["border"], bd=0, **kwargs,
+        )
+
+    def _label(self, parent: tk.Widget, text: str, **kwargs: Any) -> tk.Label:
+        opts: dict[str, Any] = {
+            "bg": COLORS["card"],
+            "fg": COLORS["text"],
+            "font": (self.ui_font, 10),
+        }
+        opts.update(kwargs)
+        return tk.Label(parent, text=text, **opts)
+
+    def _build_body(self) -> None:
+        body = tk.Frame(self.root, bg=COLORS["bg"])
+        body.pack(fill="both", expand=True, padx=24, pady=(18, 12))
+
+        # --- settings card
+        settings = self._card(body)
+        settings.pack(fill="x")
+        inner = tk.Frame(settings, bg=COLORS["card"])
+        inner.pack(fill="x", padx=20, pady=15)
+        tk.Label(
+            inner, text="导出设置", bg=COLORS["card"], fg=COLORS["text"],
+            font=(self.ui_font, 12, "bold"),
+        ).pack(side="left", anchor="n", padx=(0, 20), pady=(2, 0))
+        fields = tk.Frame(inner, bg=COLORS["card"])
+        fields.pack(side="left", fill="x", expand=True)
+
+        row1 = tk.Frame(fields, bg=COLORS["card"])
+        row1.pack(fill="x")
+        self._label(row1, "保存位置", fg=COLORS["muted"], width=10, anchor="w").pack(side="left")
+        self.output_entry = tk.Entry(
+            row1, textvariable=self.output_var, font=(self.ui_font, 10),
+            bg="#fafbfc", fg=COLORS["text"], insertbackground=COLORS["text"],
+            relief="flat", highlightthickness=1, highlightbackground=COLORS["border"],
+            highlightcolor=COLORS["accent"], bd=6,
+        )
+        self.output_entry.pack(side="left", fill="x", expand=True, ipady=3)
+        self._small_button(row1, "选择…", self._choose_output).pack(side="left", padx=(8, 0))
+        self._small_button(row1, "打开文件夹", self._open_output).pack(side="left", padx=(6, 0))
+
+        row2 = tk.Frame(fields, bg=COLORS["card"])
+        row2.pack(fill="x", pady=(12, 0))
+        self._label(row2, "单文件上限", fg=COLORS["muted"], width=10, anchor="w").pack(side="left")
+        self.size_box = ttk.Combobox(
+            row2, textvariable=self.size_var, values=[x[0] for x in SIZE_OPTIONS],
+            state="readonly", font=(self.ui_font, 10), width=22,
+        )
+        self.size_box.pack(side="left")
+        self._label(
+            row2, "超出上限会自动缩小画面、抽帧、降色；GIF 默认最长边 240px。",
+            fg=COLORS["muted"], font=(self.ui_font, 9),
+        ).pack(side="left", padx=(12, 0))
+
+        # --- action card
+        action = self._card(body)
+        action.pack(fill="x", pady=(14, 0))
+        a_inner = tk.Frame(action, bg=COLORS["card"])
+        a_inner.pack(fill="x", padx=20, pady=16)
+        top = tk.Frame(a_inner, bg=COLORS["card"])
+        top.pack(fill="x")
+        buttons = tk.Frame(top, bg=COLORS["card"])
+        buttons.pack(side="left", anchor="n")
+        self.start_btn = tk.Button(
+            buttons, text="▶  一键开始导出", command=self._start_export,
+            font=(self.ui_font, 13, "bold"), bg=COLORS["accent"], fg="white",
+            activebackground=COLORS["accent_hover"], activeforeground="white",
+            relief="flat", bd=0, padx=18, pady=10, cursor="hand2",
+            disabledforeground="#ffffff",
+        )
+        self.start_btn.pack(side="left")
+        self.cancel_btn = tk.Button(
+            buttons, text="取消", command=self._cancel_export,
+            font=(self.ui_font, 11), bg="#eef1f5", fg=COLORS["text"],
+            activebackground="#e1e6ee", relief="flat", bd=0, padx=14, pady=10,
+            state="disabled", cursor="hand2", disabledforeground="#a7b0bf",
+        )
+        self.cancel_btn.pack(side="left", padx=(10, 0))
+        self.open_ready_btn = self._small_button(buttons, "打开本次发送用文件夹", self._open_ready)
+        self.open_ready_btn.configure(state="disabled")
+        self.open_ready_btn.pack(side="left", padx=(10, 0))
+
+        status_wrap = tk.Frame(top, bg=COLORS["card"])
+        status_wrap.pack(side="left", fill="x", expand=True, padx=(22, 0))
+        self.status_var = tk.StringVar(value="准备就绪")
+        self.detail_var = tk.StringVar(value="点击开始并扫码登录；程序会自动打开消息列表首个聊天、点开表情并切到爱心收藏。")
+        tk.Label(
+            status_wrap, textvariable=self.status_var, bg=COLORS["card"], fg=COLORS["text"],
+            font=(self.ui_font, 13, "bold"), anchor="w",
+        ).pack(fill="x")
+        tk.Label(
+            status_wrap, textvariable=self.detail_var, bg=COLORS["card"], fg=COLORS["muted"],
+            font=(self.ui_font, 9), anchor="w", justify="left", wraplength=500,
+        ).pack(fill="x", pady=(2, 8))
+        self.progress = ttk.Progressbar(
+            status_wrap, mode="determinate", maximum=100, value=0,
+            style="Accent.Horizontal.TProgressbar",
+        )
+        self.progress.pack(fill="x")
+
+        # step chips
+        steps_wrap = tk.Frame(a_inner, bg=COLORS["card"])
+        steps_wrap.pack(fill="x", pady=(10, 0))
+        self.step_chips: list[tk.Label] = []
+        steps = ["1  扫码登录", "2  自动打开聊天表情", "3  选择表情", "4  转换格式", "5  打包完成"]
+        for i, text in enumerate(steps):
+            chip = tk.Label(
+                steps_wrap, text=text, font=(self.ui_font, 9, "bold"),
+                bg=COLORS["chip"], fg=COLORS["muted"], padx=12, pady=6,
+            )
+            chip.pack(side="left")
+            if i < len(steps) - 1:
+                tk.Label(steps_wrap, text="›", bg=COLORS["card"], fg="#98a2b3",
+                         font=(self.ui_font, 12, "bold")).pack(side="left", padx=4)
+            self.step_chips.append(chip)
+
+        # --- log card
+        log_card = self._card(body)
+        log_card.pack(fill="both", expand=True, pady=(14, 0))
+        log_head = tk.Frame(log_card, bg=COLORS["card"])
+        log_head.pack(fill="x", padx=20, pady=(12, 0))
+        tk.Label(
+            log_head, text="运行日志", bg=COLORS["card"], fg=COLORS["text"],
+            font=(self.ui_font, 11, "bold"),
+        ).pack(side="left")
+        tk.Label(
+            log_head, text="只读取本账号聊天表情里的爱心收藏；不会发消息，也不操作其他程序。",
+            bg=COLORS["card"], fg=COLORS["muted"], font=(self.ui_font, 9),
+        ).pack(side="right")
+        log_wrap = tk.Frame(log_card, bg=COLORS["log_bg"])
+        log_wrap.pack(fill="both", expand=True, padx=20, pady=(9, 16))
+        self.log_text = tk.Text(
+            log_wrap, height=11, wrap="word", bg=COLORS["log_bg"], fg=COLORS["log_fg"],
+            insertbackground="#ffffff", relief="flat", bd=0, padx=12, pady=10,
+            font=(self.ui_font, 9), state="disabled", spacing1=2, spacing3=2,
+        )
+        scrollbar = ttk.Scrollbar(log_wrap, orient="vertical", command=self.log_text.yview)
+        self.log_text.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side="right", fill="y")
+        self.log_text.pack(side="left", fill="both", expand=True)
+        self.log_text.tag_configure("ok", foreground="#6ee7b7")
+        self.log_text.tag_configure("err", foreground="#fca5a5")
+        self.log_text.tag_configure("warn", foreground="#fcd34d")
+        self.log_text.tag_configure("dim", foreground="#94a3b8")
+
+        tk.Label(
+            body, text="按 Ctrl+Enter 也可以开始；运行中可随时点击“取消”。关闭工具后不会在后台继续。",
+            bg=COLORS["bg"], fg="#8a94a6", font=(self.ui_font, 9),
+        ).pack(anchor="w", pady=(2, 0))
+
+    def _small_button(self, parent: tk.Widget, text: str, command: Any) -> tk.Button:
+        return tk.Button(
+            parent, text=text, command=command, font=(self.ui_font, 9),
+            bg="#f1f4f8", fg=COLORS["text"], activebackground="#e3e9f1",
+            relief="flat", bd=0, padx=10, pady=6, cursor="hand2",
+            disabledforeground="#a0a8b6",
+        )
+
+    # --------------------------------------------------------------- helpers
+    def _append_log(self, text: str, tag: str | None = None) -> None:
+        stamp = time.strftime("%H:%M:%S")
+        self.log_text.configure(state="normal")
+        self.log_text.insert("end", f"{stamp}  {text}\n", tag or ())
+        self.log_text.see("end")
+        self.log_text.configure(state="disabled")
+
+    def _set_steps(self, current: int, all_done: bool = False) -> None:
+        for i, chip in enumerate(self.step_chips):
+            if all_done or i < current:
+                chip.configure(bg=COLORS["success_light"], fg=COLORS["success"])
+            elif i == current:
+                chip.configure(bg=COLORS["accent"], fg="white")
+            else:
+                chip.configure(bg=COLORS["chip"], fg=COLORS["muted"])
+
+    def _progress_indeterminate(self) -> None:
+        if not self._indeterminate:
+            self.progress.configure(mode="indeterminate")
+            self.progress.start(18)
+            self._indeterminate = True
+
+    def _progress_determinate(self, value: int, maximum: int = 100) -> None:
+        if self._indeterminate:
+            self.progress.stop()
+            self._indeterminate = False
+            self.progress.configure(mode="determinate")
+        self.progress.configure(maximum=max(1, maximum), value=max(0, min(value, maximum)))
+
+    def _set_phase_ui(self, kind: str) -> None:
+        running = kind not in ("ready", "done", "error", "cancelled")
+        self.start_btn.configure(state="disabled" if running else "normal")
+        self.cancel_btn.configure(state="normal" if running else "disabled")
+
+    def _choose_output(self) -> None:
+        initial = self.output_var.get().strip() or str(default_output_dir())
+        try:
+            selected = filedialog.askdirectory(parent=self.root, initialdir=initial, title="选择导出保存位置")
+        except Exception:
+            selected = ""
+        if selected:
+            self.output_var.set(str(Path(selected)))
+            self._save_settings()
+
+    def _resolve_output_dir(self) -> Path | None:
+        raw = self.output_var.get().strip().strip('"')
+        if not raw:
+            messagebox.showwarning("需要保存位置", "请先选择或填写导出文件的保存位置。", parent=self.root)
+            return None
+        try:
+            path = Path(raw).expanduser()
+        except Exception:
+            messagebox.showwarning("路径无效", "保存位置不是有效的文件夹路径。", parent=self.root)
+            return None
+        if path.exists() and not path.is_dir():
+            messagebox.showwarning("路径无效", "保存位置指向的是文件，请选择文件夹。", parent=self.root)
+            return None
+        return path
+
+    def _open_output(self) -> None:
+        path = self._resolve_output_dir()
+        if path is None:
+            return
+        try:
+            path.mkdir(parents=True, exist_ok=True)
+            os.startfile(str(path))
+        except Exception as exc:
+            messagebox.showerror("无法打开文件夹", f"{path}\n\n{exc}", parent=self.root)
+
+    def _open_ready(self) -> None:
+        if not self.last_session_dir:
+            return
+        path = self.last_session_dir / "发送用"
+        target = path if path.exists() else self.last_session_dir
+        try:
+            os.startfile(str(target))
+        except Exception as exc:
+            messagebox.showerror("无法打开文件夹", f"{target}\n\n{exc}", parent=self.root)
+
+    def _max_bytes(self) -> int:
+        label = self.size_var.get()
+        for name, value in SIZE_OPTIONS:
+            if name == label:
+                return value
+        return SIZE_OPTIONS[2][1]
+
+    # ------------------------------------------------------ selection dialog
+    def _open_selection_dialog(self, message: dict[str, Any]) -> None:
+        """Show a scrollable thumbnail checklist. The worker stays blocked
+        on its SelectionGate until the user confirms or cancels here."""
+        self._close_selection_dialog()
+        items = [x for x in (message.get("items") or []) if isinstance(x, dict)]
+        total = len(items)
+        if total == 0:
+            if self.selection_gate is not None:
+                self.selection_gate.reject()
+            return
+
+        dlg = tk.Toplevel(self.root)
+        self.selection_dialog = dlg
+        dlg.title(f"选择要导出的表情（爱心收藏共 {total} 个）")
+        dlg.configure(bg=COLORS["bg"])
+        dlg.transient(self.root)
+        dlg.protocol("WM_DELETE_WINDOW", self._reject_selection)
+        dw, dh = 940, 700
+        try:
+            rx = self.root.winfo_rootx()
+            ry = self.root.winfo_rooty()
+            rw = self.root.winfo_width()
+            rh = self.root.winfo_height()
+            x = rx + max(0, (rw - dw) // 2)
+            y = ry + max(0, (rh - dh) // 2)
+        except Exception:
+            x, y = 100, 80
+        dlg.geometry(f"{dw}x{dh}+{x}+{y}")
+        dlg.minsize(820, 560)
+
+        header = tk.Frame(dlg, bg=COLORS["header"], height=92)
+        header.pack(fill="x")
+        header.pack_propagate(False)
+        htxt = tk.Frame(header, bg=COLORS["header"])
+        htxt.pack(side="left", padx=22, pady=15)
+        tk.Label(
+            htxt, text="选择要导出的表情",
+            font=(self.ui_font, 17, "bold"), bg=COLORS["header"], fg="white",
+        ).pack(anchor="w")
+        tk.Label(
+            htxt,
+            text=f"爱心收藏共 {total} 个。默认不勾选；只保存和转换你选中的那些，没选的会跳过。",
+            font=(self.ui_font, 9), bg=COLORS["header"], fg="#b8c2d3",
+        ).pack(anchor="w", pady=(3, 0))
+
+        body = tk.Frame(dlg, bg=COLORS["bg"])
+        body.pack(fill="both", expand=True, padx=18, pady=(12, 10))
+        toolbar = tk.Frame(body, bg=COLORS["bg"])
+        toolbar.pack(fill="x")
+        self._selection_all_btn = self._small_button(toolbar, "全选", self._selection_select_all)
+        self._selection_all_btn.pack(side="left")
+        self._selection_clear_btn = self._small_button(toolbar, "清空选择", self._selection_clear_all)
+        self._selection_clear_btn.pack(side="left", padx=(8, 0))
+        self._selection_count_var = tk.StringVar(value=f"已勾选 0 / {total} 个")
+        tk.Label(
+            toolbar, textvariable=self._selection_count_var,
+            bg=COLORS["bg"], fg=COLORS["text"], font=(self.ui_font, 10, "bold"),
+        ).pack(side="right")
+
+        wrap = tk.Frame(
+            body, bg=COLORS["card"], highlightthickness=1,
+            highlightbackground=COLORS["border"],
+        )
+        wrap.pack(fill="both", expand=True, pady=(10, 8))
+        canvas = tk.Canvas(wrap, bg=COLORS["card"], highlightthickness=0, bd=0)
+        scrollbar = ttk.Scrollbar(wrap, orient="vertical", command=canvas.yview)
+        canvas.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side="right", fill="y")
+        canvas.pack(side="left", fill="both", expand=True)
+        inner = tk.Frame(canvas, bg=COLORS["card"])
+        window_id = canvas.create_window((0, 0), window=inner, anchor="nw")
+        inner.bind("<Configure>", lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.bind("<Configure>", lambda e: canvas.itemconfigure(window_id, width=e.width))
+
+        def _wheel(event: tk.Event) -> None:
+            try:
+                canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
+            except Exception:
+                pass
+
+        dlg.bind("<MouseWheel>", _wheel)
+        dlg.bind("<Prior>", lambda _e: canvas.yview_scroll(-1, "pages"))
+        dlg.bind("<Next>", lambda _e: canvas.yview_scroll(1, "pages"))
+
+        cols = 4
+        for col in range(cols):
+            inner.grid_columnconfigure(col, weight=1, uniform="selection")
+        self._selection_photos = []
+        self._selection_vars = []
+        self._selection_keys = []
+        self._selection_cards: list[tk.Frame] = []
+        for idx, rec in enumerate(items, 1):
+            key = str(rec.get("key") or "")
+            self._selection_keys.append(key)
+            var = tk.BooleanVar(value=False)
+            self._selection_vars.append(var)
+            card = tk.Frame(
+                inner, bg="#ffffff", highlightthickness=1,
+                highlightbackground=COLORS["border"], bd=0,
+            )
+            self._selection_cards.append(card)
+            card.grid(row=(idx - 1) // cols, column=(idx - 1) % cols, sticky="nsew", padx=7, pady=7)
+            photo: tk.PhotoImage | None = None
+            try:
+                b64 = str(rec.get("preview_b64") or "")
+                if b64:
+                    photo = tk.PhotoImage(data=b64)
+                    self._selection_photos.append(photo)
+            except Exception:
+                photo = None
+            check = tk.Checkbutton(
+                card, text=f"表情 {idx:04d}", variable=var,
+                command=self._update_selection_count,
+                font=(self.ui_font, 9, "bold"), bg="#ffffff", fg=COLORS["text"],
+                activebackground="#ffffff", activeforeground=COLORS["text"],
+                highlightthickness=0, bd=0, anchor="w", cursor="hand2",
+            )
+            check.pack(anchor="w", padx=7, pady=(5, 1))
+            if photo is not None:
+                pic = tk.Label(card, image=photo, bg="#f7f8fb", bd=0, cursor="hand2")
+                pic.pack(pady=(1, 4), padx=7)
+                pic.bind("<Button-1>", lambda _e, v=var: self._toggle_selection_var(v))
+            else:
+                pic = tk.Label(
+                    card, text="无法预览", bg="#f7f8fb", fg=COLORS["muted"],
+                    font=(self.ui_font, 9), width=13, height=4,
+                )
+                pic.pack(pady=(1, 4), padx=7)
+            hint_text = "动态表情" if rec.get("animated_hint") else "图片表情"
+            if rec.get("preview_error"):
+                hint_text = "预览失败 · 仍可勾选"
+                hint_color = COLORS["warn"]
+            else:
+                hint_color = COLORS["muted"]
+            tk.Label(
+                card, text=hint_text, bg="#ffffff", fg=hint_color,
+                font=(self.ui_font, 8),
+            ).pack(anchor="center", pady=(0, 6))
+
+        footer = tk.Frame(body, bg=COLORS["bg"])
+        footer.pack(fill="x")
+        tk.Label(
+            footer, text="提示：只读取爱心收藏标签，不会向聊天发送任何表情。",
+            bg=COLORS["bg"], fg=COLORS["muted"], font=(self.ui_font, 9),
+        ).pack(side="left")
+        self._selection_confirm_btn = tk.Button(
+            footer, text="导出所选", command=self._confirm_selection,
+            font=(self.ui_font, 10, "bold"), bg=COLORS["accent"], fg="white",
+            activebackground=COLORS["accent_hover"], activeforeground="white",
+            relief="flat", bd=0, padx=16, pady=9, cursor="hand2",
+            disabledforeground="#ffffff",
+        )
+        self._selection_confirm_btn.pack(side="right")
+        tk.Button(
+            footer, text="取消", command=self._reject_selection,
+            font=(self.ui_font, 10), bg="#e8ecf2", fg=COLORS["text"],
+            activebackground="#dce2eb", relief="flat", bd=0, padx=14, pady=9,
+            cursor="hand2",
+        ).pack(side="right", padx=(0, 8))
+        self._update_selection_count()
+
+        self.status_var.set(f"请选择要导出的表情（已读取爱心收藏 {total} 个）")
+        self.detail_var.set("请在清单中勾选要导出的表情，然后点击“导出所选”；未勾选的不会保存或转换。")
+        self._set_steps(2)
+        self._current_step = 2
+        try:
+            dlg.grab_set()
+            dlg.focus_set()
+        except Exception:
+            pass
+
+    def _toggle_selection_var(self, var: tk.BooleanVar) -> None:
+        var.set(not var.get())
+        self._update_selection_count()
+
+    def _selection_select_all(self) -> None:
+        for var in self._selection_vars:
+            var.set(True)
+        self._update_selection_count()
+
+    def _selection_clear_all(self) -> None:
+        for var in self._selection_vars:
+            var.set(False)
+        self._update_selection_count()
+
+    def _update_selection_count(self) -> None:
+        n = sum(1 for var in self._selection_vars if var.get())
+        total = len(self._selection_vars)
+        if self._selection_count_var is not None:
+            self._selection_count_var.set(f"已勾选 {n} / {total} 个")
+        cards = getattr(self, "_selection_cards", [])
+        for var, card in zip(self._selection_vars, cards):
+            try:
+                card.configure(
+                    highlightbackground=COLORS["accent"] if var.get() else COLORS["border"],
+                )
+            except Exception:
+                pass
+        if self._selection_confirm_btn is not None:
+            try:
+                if n > 0:
+                    self._selection_confirm_btn.configure(
+                        state="normal", text=f"导出所选（{n} 个）",
+                        bg=COLORS["accent"], fg="white", cursor="hand2",
+                    )
+                else:
+                    self._selection_confirm_btn.configure(
+                        state="disabled", text="请先勾选表情",
+                        bg="#e8ecf2", fg=COLORS["muted"], disabledforeground=COLORS["muted"],
+                        cursor="arrow",
+                    )
+            except Exception:
+                pass
+
+    def _confirm_selection(self) -> None:
+        if self.selection_gate is None or not self.running:
+            self._close_selection_dialog()
+            return
+        keys = [key for key, var in zip(self._selection_keys, self._selection_vars) if var.get()]
+        if not keys:
+            return
+        gate = self.selection_gate
+        self._close_selection_dialog()
+        self._progress_total = 0
+        self._progress_current = 0
+        self.status_var.set(f"已选择 {len(keys)} 个表情，正在准备转换…")
+        self.detail_var.set("程序只会保存并转换你勾选的表情，未勾选的会跳过。")
+        self._set_steps(3)
+        self._current_step = 3
+        gate.choose(keys)
+
+    def _reject_selection(self) -> None:
+        gate = self.selection_gate
+        self._close_selection_dialog()
+        self.status_var.set("正在取消导出…")
+        self.detail_var.set("已取消勾选，未完成的本次导出会被清理。")
+        if gate is not None:
+            gate.reject()
+
+    def _close_selection_dialog(self) -> None:
+        dlg = self.selection_dialog
+        self.selection_dialog = None
+        if dlg is not None:
+            try:
+                dlg.grab_release()
+            except Exception:
+                pass
+            try:
+                dlg.destroy()
+            except Exception:
+                pass
+        self._selection_photos = []
+        self._selection_vars = []
+        self._selection_keys = []
+        self._selection_cards = []
+        self._selection_count_var = None
+        self._selection_confirm_btn = None
+        self._selection_clear_btn = None
+        self._selection_all_btn = None
+        self._selection_photos = []
+        self._selection_vars = []
+        self._selection_keys = []
+        self._selection_cards = []
+        self._selection_count_var = None
+        self._selection_confirm_btn = None
+        self._selection_all_btn = None
+        self._selection_clear_btn = None
+
+    # ------------------------------------------------------------ user actions
+    def _start_export(self) -> None:
+        if self.running:
+            return
+        output = self._resolve_output_dir()
+        if output is None:
+            return
+        self._save_settings()
+        self.running = True
+        self._closing = False
+        self.last_session_dir = None
+        self.last_zip_path = None
+        self.open_ready_btn.configure(state="disabled")
+        self.log_text.configure(state="normal")
+        self.log_text.delete("1.0", "end")
+        self.log_text.configure(state="disabled")
+        self._current_step = 0
+        self._progress_total = 0
+        self._progress_current = 0
+        self.selection_gate = SelectionGate()
+        self.status_var.set("正在启动浏览器窗口…")
+        self.detail_var.set("请在弹出的浏览器窗口中用dy App 扫码登录；已有登录记录会直接复用。")
+        self._set_steps(0)
+        self._set_phase_ui("running")
+        self._progress_indeterminate()
+        self.cancel_event = threading.Event()
+        config = ExportConfig(output_dir=output, data_dir=self.data_dir, max_bytes=self._max_bytes())
+        self._append_log("开始导出，登录配置保存在本机，不会上传到其他地方。")
+
+        def work() -> None:
+            assert self.cancel_event is not None
+            worker_main(config, self.message_queue.put, self.cancel_event, self.selection_gate)
+
+        self.worker_thread = threading.Thread(target=work, name="dy-export-worker", daemon=True)
+        self.worker_thread.start()
+
+    def _cancel_export(self) -> None:
+        if not self.running or self.cancel_event is None:
+            return
+        self.cancel_event.set()
+        self._close_selection_dialog()
+        self.cancel_btn.configure(state="disabled")
+        self.status_var.set("正在取消…")
+        self.detail_var.set("会在当前下载或转换步骤完成后停止，并清理未完成的临时导出文件夹。")
+
+    def _on_close(self) -> None:
+        if not self.running:
+            self.root.destroy()
+            return
+        if not messagebox.askyesno(
+            "导出还在进行", "导出还没完成。取消并退出吗？\n未完成的本次导出会被清理。",
+            parent=self.root,
+        ):
+            return
+        if self.cancel_event is not None:
+            self.cancel_event.set()
+        self._closing = True
+        self.status_var.set("正在取消并关闭浏览器…")
+        self._wait_close(time.monotonic())
+
+    def _wait_close(self, started: float) -> None:
+        if self.worker_thread is not None and self.worker_thread.is_alive() and time.monotonic() - started < 6:
+            self.root.after(100, lambda: self._wait_close(started))
+            return
+        self.root.destroy()
+
+    # ---------------------------------------------------------- worker messages
+    def _poll_queue(self) -> None:
+        try:
+            while True:
+                message = self.message_queue.get_nowait()
+                self._handle_message(message)
+        except queue.Empty:
+            pass
+        if not self._closing:
+            self.root.after(80, self._poll_queue)
+
+    def _set_phase_from_name(self, phase: str) -> None:
+        mapping = {
+            "launch": 0, "login": 0, "prepare": 1, "collect": 1,
+            "select": 2, "convert": 3, "package": 4,
+        }
+        idx = mapping.get(phase)
+        if idx is not None:
+            self._set_steps(idx)
+            self._current_step = idx
+
+    def _handle_message(self, message: dict[str, Any]) -> None:
+        mtype = message.get("type")
+        if mtype == "log":
+            text = str(message.get("text") or "")
+            tag = None
+            if "失败" in text or "错误" in text:
+                tag = "err"
+            elif "提示" in text or "未能" in text or "等待" in text:
+                tag = "warn"
+            self._append_log(text, tag)
+        elif mtype == "phase":
+            phase = str(message.get("phase") or "")
+            text = str(message.get("text") or "")
+            self.status_var.set(text)
+            self.detail_var.set(text)
+            self._set_phase_from_name(phase)
+            if phase in ("select", "convert", "package"):
+                if self._progress_total > 0:
+                    if phase == "package":
+                        self._progress_determinate(self._progress_total, self._progress_total)
+                else:
+                    self._progress_indeterminate()
+        elif mtype == "login":
+            if message.get("state") == "ok":
+                self.status_var.set("登录成功，正在进入dy消息页…")
+                self.detail_var.set("登录状态已保存，下次启动会复用。")
+                self._progress_indeterminate()
+            elif message.get("state") == "waiting":
+                self.status_var.set("请扫码登录")
+                self.detail_var.set("在弹出的浏览器窗口用dy App 扫码；若没看到二维码，请点击页面右上角「登录」。")
+        elif mtype == "hint":
+            self.status_var.set("自动打开聊天表情未成功，可手动点开")
+            self.detail_var.set(str(message.get("text") or ""))
+            self._append_log(str(message.get("text") or ""), "warn")
+        elif mtype == "panel":
+            if message.get("state") == "found":
+                self.status_var.set("已找到爱心收藏，开始自动滚动读取…")
+        elif mtype == "collected":
+            self.status_var.set(f"正在自动滚动读取爱心收藏…已发现 {int(message.get('count') or 0)} 个")
+        elif mtype == "collect_progress":
+            self.detail_var.set(str(message.get("text") or ""))
+        elif mtype == "preview_progress":
+            total = int(message.get("total") or 0)
+            current = int(message.get("current") or 0)
+            self._progress_total = total
+            self._progress_current = current
+            if total > 0:
+                self._progress_determinate(current, total)
+                self.status_var.set(f"正在生成勾选清单的缩略图  {current} / {total}")
+            self.detail_var.set(str(message.get("text") or ""))
+        elif mtype == "selection_request":
+            self._open_selection_dialog(message)
+        elif mtype == "session":
+            path = Path(str(message.get("dir") or ""))
+            self.last_session_dir = path
+        elif mtype == "progress":
+            total = int(message.get("total") or 0)
+            current = int(message.get("current") or 0)
+            self._progress_total = total
+            self._progress_current = current
+            if total > 0:
+                self._progress_determinate(current, total)
+                self.status_var.set(f"正在处理表情  {current} / {total}")
+                self.detail_var.set(str(message.get("text") or ""))
+        elif mtype == "done":
+            self._finish_success(message.get("manifest") or {})
+        elif mtype == "error":
+            self._finish_error(str(message.get("text") or "未知错误"), str(message.get("detail") or ""))
+        elif mtype == "cancelled":
+            self._finish_cancelled(str(message.get("text") or ""))
+
+    def _finish_success(self, manifest: dict[str, Any]) -> None:
+        self._close_selection_dialog()
+        self.selection_gate = None
+        self.running = False
+        self._set_phase_ui("done")
+        if self._indeterminate:
+            self.progress.stop()
+            self._indeterminate = False
+            self.progress.configure(mode="determinate")
+        try:
+            self.progress.configure(mode="determinate", maximum=100, value=100)
+        except Exception:
+            pass
+        self._set_steps(5, all_done=True)
+        self._current_step = 5
+        success = int(manifest.get("succeeded") or 0)
+        failed = int(manifest.get("failed") or 0)
+        found = int(manifest.get("found") or 0)
+        selected = int(manifest.get("selected", found) or 0)
+        self.status_var.set(
+            f"导出完成：成功 {success} / 已选 {selected} 个"
+            + (f"，失败 {failed} 个" if failed else "")
+            + (f"（爱心收藏共 {found} 个）" if selected != found else "")
+        )
+        zip_path = manifest.get("zip")
+        self.last_zip_path = Path(zip_path) if zip_path else None
+        self.last_session_dir = Path(manifest.get("session_dir") or "") if manifest.get("session_dir") else self.last_session_dir
+        if self.last_session_dir and str(self.last_session_dir) != "." and self.last_session_dir.exists():
+            self.open_ready_btn.configure(state="normal")
+            if zip_path:
+                self.detail_var.set(f"已生成发送用文件，并打包为：{Path(str(zip_path)).name}（位置：{self.last_session_dir.parent}）")
+            else:
+                self.detail_var.set(f"已生成发送用文件；ZIP 打包失败，文件仍保存在：{self.last_session_dir}")
+            self._append_log("导出完成。可点击“打开本次发送用文件夹”查看 GIF/PNG。", "ok")
+        else:
+            self.detail_var.set("导出完成。")
+        if failed:
+            warnings = manifest.get("warnings") or []
+            if warnings:
+                self._append_log("注意：" + "；".join(str(w) for w in warnings), "warn")
+
+    def _finish_error(self, text: str, detail: str) -> None:
+        self._close_selection_dialog()
+        self.selection_gate = None
+        self.running = False
+        self._set_phase_ui("error")
+        if self._indeterminate:
+            self.progress.stop()
+            self._indeterminate = False
+        self.progress.configure(mode="determinate", value=0)
+        self.status_var.set("导出未完成")
+        self.detail_var.set(text.splitlines()[0][:180] if text else "请查看运行日志。")
+        self._append_log("错误：" + text, "err")
+        if detail:
+            try:
+                logs_dir = self.data_dir / "logs"
+                logs_dir.mkdir(parents=True, exist_ok=True)
+                log_path = logs_dir / f"error_{time.strftime('%Y%m%d_%H%M%S')}.log"
+                log_path.write_text(text + "\n\n" + detail, encoding="utf-8")
+                self._append_log(f"诊断信息已写入：{log_path}", "dim")
+            except Exception:
+                pass
+        if not self._closing:
+            messagebox.showerror("导出未完成", text, parent=self.root)
+
+    def _finish_cancelled(self, text: str = "") -> None:
+        self._close_selection_dialog()
+        self.selection_gate = None
+        self.running = False
+        self._set_phase_ui("cancelled")
+        if self._indeterminate:
+            self.progress.stop()
+            self._indeterminate = False
+        self.progress.configure(mode="determinate", value=0)
+        self._set_steps(-1)
+        self.status_var.set("已取消")
+        self.detail_var.set("本次导出已取消，没有保留不完整的文件。可以重新点击开始。")
+        self._append_log(text or "已取消导出。", "warn")
+        if self._closing:
+            self.root.destroy()
+
+
+def launch_gui(data_dir: Path | None = None) -> None:
+    root = tk.Tk()
+    ExporterApp(root, data_dir=data_dir)
+    root.mainloop()
+
+
+__all__ = ["ExporterApp", "SIZE_OPTIONS", "launch_gui"]

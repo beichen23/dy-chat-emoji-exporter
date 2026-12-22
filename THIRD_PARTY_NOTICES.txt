@@ -1,0 +1,50 @@
+dy收藏表情导出工具 v1.2.0 — 第三方组件许可声明
+
+本项目自身源码、文档和自制图标适用根目录 LICENSE 中的
+PolyForm Noncommercial License 1.0.0。该许可证不取代、也不改变
+下列第三方组件各自的许可。
+
+Windows 发行版（DyEmojiExporter.exe）内含的主要第三方组件：
+
+1. CPython 3.12.14
+   License: Python Software Foundation License Version 2
+   全文: licenses/CPython-3.12.14-LICENSE.txt
+   https://www.python.org/
+
+2. Pillow 12.3.0
+   License: MIT-CMU (HPND)
+   全文（含其内置库的许可文本）: licenses/Pillow-12.3.0-LICENSE.txt
+   https://python-pillow.org/
+
+3. Playwright for Python 1.66.1
+   License: Apache License 2.0
+   全文: licenses/Playwright-1.66.1-LICENSE.txt
+   NOTICE: licenses/Playwright-NOTICE.txt
+   https://github.com/microsoft/playwright-python
+
+4. Playwright 的 Node.js driver
+   包含 Node.js 及其捆绑的第三方组件。
+   许可与版权声明全文: licenses/Playwright-driver-LICENSE.txt
+   https://github.com/microsoft/playwright
+
+5. greenlet 3.5.6
+   License: MIT / Python Software Foundation License
+   全文:
+     licenses/greenlet-3.5.6-LICENSE.txt
+     licenses/greenlet-3.5.6-LICENSE.PSF.txt
+   https://greenlet.readthedocs.io/
+
+用于生成 Windows 发行版的构建工具（不改变本项目自身的许可证）：
+
+6. PyInstaller 6.22.3
+   License: GPLv2-or-later with the PyInstaller bootloader exception
+   全文: licenses/PyInstaller-6.22.3-COPYING.txt
+   https://pyinstaller.org/
+
+注：
+- 上述版本对应 requirements.txt 和构建时使用的安装版本。
+- 更底层的传递依赖与内嵌库的版权声明，包含在对应项目提供的
+  LICENSE 文本中。
+- 本项目为独立工具，与dy、wx、QQ 及其关联公司无隶属、
+  合作或背书关系；“dy”“wx”“QQ”等名称仅用于说明兼容性
+  和使用场景。

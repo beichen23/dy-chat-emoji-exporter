@@ -1,0 +1,6 @@
+# Runtime
+Pillow==12.3.0
+playwright==1.66.1
+
+# Build / tests (optional for running from source)
+pyinstaller==6.22.3
