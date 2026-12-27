@@ -35,9 +35,12 @@ jobs:
           python -m pip install -r requirements.txt
 
       - name: Run source tests
+        timeout-minutes: 8
+        env:
+          PYTHONUNBUFFERED: "1"
         run: |
           python -m compileall -q main.py exporter tests tools
-          python -X utf8 -m unittest tests.test_platform tests.test_mock_pipeline tests.test_chat_ui_automation -v
+          python -u -X faulthandler -X utf8 -c "import faulthandler, sys, unittest; faulthandler.dump_traceback_later(90, exit=True); sys.argv = ['unittest', 'tests.test_platform', 'tests.test_mock_pipeline', 'tests.test_chat_ui_automation', '-v']; unittest.main(module=None)"
 
       - name: Build and self-test macOS app
         env:

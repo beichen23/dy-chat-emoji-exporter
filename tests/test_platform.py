@@ -28,7 +28,6 @@ class PlatformHelperTests(unittest.TestCase):
         home = Path("C:/Users/tester")
         env = {"LOCALAPPDATA": "C:/Users/tester/AppData/Local"}
         with mock.patch.object(sys, "platform", "win32"), \
-                mock.patch.object(paths.os, "name", "nt"), \
                 mock.patch.object(Path, "home", return_value=home), \
                 mock.patch.dict(os.environ, env, clear=True):
             self.assertEqual(
@@ -61,7 +60,6 @@ class PlatformHelperTests(unittest.TestCase):
             paths.open_in_file_manager(target)
             popen.assert_called_once_with(["open", str(target)])
         with mock.patch.object(sys, "platform", "win32"), \
-                mock.patch.object(paths.os, "name", "nt"), \
                 mock.patch.object(paths.os, "startfile", create=True) as startfile:
             paths.open_in_file_manager(target)
             startfile.assert_called_once_with(str(target))

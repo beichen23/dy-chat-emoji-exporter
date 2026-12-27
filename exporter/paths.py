@@ -17,7 +17,7 @@ def default_data_dir() -> Path:
         return Path(override).expanduser()
     if sys.platform == "darwin":
         base = Path.home() / "Library" / "Application Support"
-    elif os.name == "nt":
+    elif sys.platform == "win32":
         local = os.environ.get("LOCALAPPDATA")
         base = Path(local) if local else Path.home() / "AppData" / "Local"
     else:
@@ -50,7 +50,7 @@ def open_in_file_manager(target: Path) -> None:
     location = str(Path(target))
     if sys.platform == "darwin":
         subprocess.Popen(["open", location])
-    elif os.name == "nt":
+    elif sys.platform == "win32":
         os.startfile(location)  # type: ignore[attr-defined]
     else:
         subprocess.Popen(["xdg-open", location])
