@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import subprocess
 import sys
 
 
@@ -14,8 +15,14 @@ def default_data_dir() -> Path:
     override = os.environ.get("DOUYIN_EMOJI_DATA_DIR")
     if override:
         return Path(override).expanduser()
-    local = os.environ.get("LOCALAPPDATA")
-    base = Path(local) if local else Path.home() / "AppData" / "Local"
+    if sys.platform == "darwin":
+        base = Path.home() / "Library" / "Application Support"
+    elif os.name == "nt":
+        local = os.environ.get("LOCALAPPDATA")
+        base = Path(local) if local else Path.home() / "AppData" / "Local"
+    else:
+        local = os.environ.get("XDG_DATA_HOME")
+        base = Path(local) if local else Path.home() / ".local" / "share"
     return base / APP_DIR_NAME
 
 
@@ -38,4 +45,22 @@ def resource_path(relative: str) -> Path:
     return Path(__file__).resolve().parent.parent / relative
 
 
-__all__ = ["APP_DIR_NAME", "default_data_dir", "default_output_dir", "profile_dir", "resource_path"]
+def open_in_file_manager(target: Path) -> None:
+    """Open a folder with the platform's normal file manager."""
+    location = str(Path(target))
+    if sys.platform == "darwin":
+        subprocess.Popen(["open", location])
+    elif os.name == "nt":
+        os.startfile(location)  # type: ignore[attr-defined]
+    else:
+        subprocess.Popen(["xdg-open", location])
+
+
+__all__ = [
+    "APP_DIR_NAME",
+    "default_data_dir",
+    "default_output_dir",
+    "open_in_file_manager",
+    "profile_dir",
+    "resource_path",
+]

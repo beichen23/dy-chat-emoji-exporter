@@ -21,6 +21,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 import re
+import sys
 import time
 from typing import Any, Callable, Iterable
 
@@ -336,10 +337,31 @@ def context_has_login(context: Any) -> bool:
     return False
 
 
-def launch_browser(pw: Any, profile_dir: str, log: Callable[[str], None]) -> Any:
-    """Launch the app's own persistent headed browser. Prefer installed Edge."""
+def browser_channel_candidates() -> tuple[tuple[str, str], ...]:
+    """Installed browser channels to try, in the best order for this OS."""
+    if sys.platform == "darwin":
+        return (("chrome", "Google Chrome"), ("msedge", "Microsoft Edge"))
+    return (("msedge", "Microsoft Edge"), ("chrome", "Google Chrome"))
+
+
+def launch_headless_browser(pw: Any) -> tuple[Any, str]:
+    """Launch an installed browser for the self-test (no bundled browser)."""
     errors: list[str] = []
-    for channel in ("msedge", "chrome"):
+    for channel, label in browser_channel_candidates():
+        try:
+            return pw.chromium.launch(channel=channel, headless=True), label
+        except Exception as exc:
+            errors.append(f"{channel}: {type(exc).__name__}: {str(exc).splitlines()[0][:180]}")
+    raise BrowserUnavailable(
+        "未找到可用的 Google Chrome 或 Microsoft Edge。"
+        "请先安装其中一个浏览器，再重新运行自检。\n" + "\n".join(errors)
+    )
+
+
+def launch_browser(pw: Any, profile_dir: str, log: Callable[[str], None]) -> Any:
+    """Launch the app's own persistent headed browser."""
+    errors: list[str] = []
+    for channel, label in browser_channel_candidates():
         try:
             ctx = pw.chromium.launch_persistent_context(
                 user_data_dir=profile_dir,
@@ -353,7 +375,7 @@ def launch_browser(pw: Any, profile_dir: str, log: Callable[[str], None]) -> Any
                 ],
                 timeout=60_000,
             )
-            log(f"已启动本机 {('Microsoft Edge' if channel == 'msedge' else 'Google Chrome')}")
+            log(f"已启动本机 {label}")
             try:
                 if not ctx.pages:
                     ctx.new_page()
@@ -364,7 +386,7 @@ def launch_browser(pw: Any, profile_dir: str, log: Callable[[str], None]) -> Any
         except Exception as exc:
             errors.append(f"{channel}: {type(exc).__name__}: {str(exc).splitlines()[0][:180]}")
     raise BrowserUnavailable(
-        "未找到可用的 Microsoft Edge 或 Google Chrome。"
+        "未找到可用的 Google Chrome 或 Microsoft Edge。"
         "请先安装其中一个浏览器，再重新打开本程序。\n" + "\n".join(errors)
     )
 
@@ -817,9 +839,11 @@ __all__ = [
     "JS_PANEL_STATE",
     "JS_SCROLL_STEP",
     "StickerItem",
+    "browser_channel_candidates",
     "collect_emoji_items",
     "context_has_login",
     "launch_browser",
+    "launch_headless_browser",
     "open_chat_page",
     "show_login_dialog_if_needed",
     "wait_for_login",

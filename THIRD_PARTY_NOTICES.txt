@@ -1,10 +1,10 @@
-dy收藏表情导出工具 v1.2.0 — 第三方组件许可声明
+dy收藏表情导出工具 v1.3.0 — 第三方组件许可声明
 
 本项目自身源码、文档和自制图标适用根目录 LICENSE 中的
 PolyForm Noncommercial License 1.0.0。该许可证不取代、也不改变
 下列第三方组件各自的许可。
 
-Windows 发行版（DyEmojiExporter.exe）内含的主要第三方组件：
+Windows 与 macOS 发行版（DyEmojiExporter.exe / DyEmojiExporter.app）内含的主要第三方组件：
 
 1. CPython 3.12.14
    License: Python Software Foundation License Version 2
@@ -34,7 +34,7 @@ Windows 发行版（DyEmojiExporter.exe）内含的主要第三方组件：
      licenses/greenlet-3.5.6-LICENSE.PSF.txt
    https://greenlet.readthedocs.io/
 
-用于生成 Windows 发行版的构建工具（不改变本项目自身的许可证）：
+用于生成 Windows 与 macOS 发行版的构建工具（不改变本项目自身的许可证）：
 
 6. PyInstaller 6.22.3
    License: GPLv2-or-later with the PyInstaller bootloader exception
@@ -48,3 +48,6 @@ Windows 发行版（DyEmojiExporter.exe）内含的主要第三方组件：
 - 本项目为独立工具，与dy、wx、QQ 及其关联公司无隶属、
   合作或背书关系；“dy”“wx”“QQ”等名称仅用于说明兼容性
   和使用场景。
+- macOS 发行版使用本机已安装的 Google Chrome 或 Microsoft Edge，
+  不打包浏览器内核；浏览器及其自带组件的许可不随本发行包分发，
+  也不在上述清单内。

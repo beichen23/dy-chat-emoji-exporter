@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from exporter.dy import show_login_dialog_if_needed
+from exporter.dy import launch_browser, show_login_dialog_if_needed
 
 
 def main() -> None:
@@ -29,15 +29,7 @@ def main() -> None:
     report: dict = {"temp_profile": str(temp)}
     try:
         with sync_playwright() as pw:
-            ctx = pw.chromium.launch_persistent_context(
-                user_data_dir=str(temp),
-                channel="msedge",
-                headless=False,
-                viewport={"width": 1200, "height": 900},
-                locale="zh-CN",
-                args=["--disable-blink-features=AutomationControlled", "--no-first-run"],
-                timeout=60_000,
-            )
+            ctx = launch_browser(pw, str(temp), lambda _message: None)
             try:
                 page = ctx.pages[0] if ctx.pages else ctx.new_page()
                 response = page.goto("https://www.douyin.com/", wait_until="domcontentloaded", timeout=45_000)

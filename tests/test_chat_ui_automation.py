@@ -23,6 +23,7 @@ from exporter.dy import (
     JS_CLICK_FIRST_CHAT,
     JS_CLICK_HEART_TAB,
     JS_PANEL_STATE,
+    launch_headless_browser,
     wait_until_heart_favorites,
 )
 
@@ -116,10 +117,10 @@ class ChatUiAutomationTests(unittest.TestCase):
     def setUpClass(cls):
         cls.pw = sync_playwright().start()
         try:
-            cls.browser = cls.pw.chromium.launch(channel="msedge", headless=True)
+            cls.browser, cls.browser_label = launch_headless_browser(cls.pw)
         except Exception as exc:  # pragma: no cover - machine without Edge
             cls.pw.stop()
-            raise unittest.SkipTest(f"Edge headless unavailable: {exc}") from exc
+            raise unittest.SkipTest(f"Chrome/Edge headless unavailable: {exc}") from exc
 
     @classmethod
     def tearDownClass(cls):

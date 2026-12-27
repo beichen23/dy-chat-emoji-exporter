@@ -6,15 +6,17 @@ from pathlib import Path
 import json
 import os
 import queue
+import sys
 import threading
 import time
 import traceback
 from typing import Any
 
 import tkinter as tk
+import tkinter.font as tkfont
 from tkinter import filedialog, messagebox, ttk
 
-from .paths import default_data_dir, default_output_dir, resource_path
+from .paths import default_data_dir, default_output_dir, open_in_file_manager, resource_path
 from .pipeline import (
     APP_NAME,
     APP_VERSION,
@@ -59,8 +61,12 @@ class ExporterApp:
         self.data_dir = Path(data_dir) if data_dir else default_data_dir()
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.settings_path = self.data_dir / "settings.json"
+        self._window_icon: tk.PhotoImage | None = None
 
-        self.ui_font = self._pick_font(("Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", "Arial"))
+        self.ui_font = self._pick_font((
+            "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Hiragino Sans GB",
+            "Segoe UI", "Helvetica Neue", "Arial",
+        ))
         self._setup_window()
         self._load_settings()
         self._build_styles()
@@ -92,30 +98,42 @@ class ExporterApp:
         self._set_phase_ui("ready")
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self.root.bind("<Control-Return>", lambda event: self._start_export())
+        if sys.platform == "darwin":
+            self.root.bind("<Command-Return>", lambda event: self._start_export())
         self._poll_queue()
 
     # ------------------------------------------------------------------ setup
     def _pick_font(self, candidates: tuple[str, ...]) -> str:
         try:
-            import tkinter.font as tkfont
-
             available = set(tkfont.families(self.root))
             for name in candidates:
                 if name in available:
                     return name
         except Exception:
             pass
-        return "Arial"
+        try:
+            return str(tkfont.nametofont("TkDefaultFont").actual("family"))
+        except Exception:
+            return "Helvetica"
 
     def _setup_window(self) -> None:
         self.root.title(f"{APP_NAME} v{APP_VERSION}")
         self.root.configure(bg=COLORS["bg"])
-        try:
-            icon = resource_path("assets/app.ico")
-            if icon.exists():
-                self.root.iconbitmap(default=str(icon))
-        except Exception:
-            pass
+        if sys.platform == "darwin":
+            try:
+                icon = resource_path("assets/app.png")
+                if icon.exists():
+                    self._window_icon = tk.PhotoImage(file=str(icon))
+                    self.root.iconphoto(True, self._window_icon)
+            except Exception:
+                pass
+        else:
+            try:
+                icon = resource_path("assets/app.ico")
+                if icon.exists():
+                    self.root.iconbitmap(default=str(icon))
+            except Exception:
+                pass
         self.root.minsize(940, 700)
         w, h = 1060, 790
         try:
@@ -362,8 +380,9 @@ class ExporterApp:
         self.log_text.tag_configure("warn", foreground="#fcd34d")
         self.log_text.tag_configure("dim", foreground="#94a3b8")
 
+        shortcut = "Command+Enter" if sys.platform == "darwin" else "Ctrl+Enter"
         tk.Label(
-            body, text="按 Ctrl+Enter 也可以开始；运行中可随时点击“取消”。关闭工具后不会在后台继续。",
+            body, text=f"按 {shortcut} 也可以开始；运行中可随时点击“取消”。关闭工具后不会在后台继续。",
             bg=COLORS["bg"], fg="#8a94a6", font=(self.ui_font, 9),
         ).pack(anchor="w", pady=(2, 0))
 
@@ -441,7 +460,7 @@ class ExporterApp:
             return
         try:
             path.mkdir(parents=True, exist_ok=True)
-            os.startfile(str(path))
+            open_in_file_manager(path)
         except Exception as exc:
             messagebox.showerror("无法打开文件夹", f"{path}\n\n{exc}", parent=self.root)
 
@@ -451,7 +470,7 @@ class ExporterApp:
         path = self.last_session_dir / "发送用"
         target = path if path.exists() else self.last_session_dir
         try:
-            os.startfile(str(target))
+            open_in_file_manager(target)
         except Exception as exc:
             messagebox.showerror("无法打开文件夹", f"{target}\n\n{exc}", parent=self.root)
 
@@ -539,7 +558,10 @@ class ExporterApp:
 
         def _wheel(event: tk.Event) -> None:
             try:
-                canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
+                if sys.platform == "darwin":
+                    canvas.yview_scroll(-int(event.delta), "units")
+                else:
+                    canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
             except Exception:
                 pass
 
@@ -631,6 +653,8 @@ class ExporterApp:
         try:
             dlg.grab_set()
             dlg.focus_set()
+            if sys.platform == "darwin":
+                dlg.lift()
         except Exception:
             pass
 

@@ -1,6 +1,6 @@
-# dy收藏表情导出工具 v1.2.0
+# dy收藏表情导出工具 v1.3.0
 
-一个 Windows 桌面小工具：用本程序打开的浏览器扫码登录dy，自动进入**消息 → 聊天 → 表情图标 → 爱心收藏**并收集表情，先弹出带缩略图的勾选清单，由你决定导出哪几个；只把勾选的表情转换成适合在wx / QQ 中作为自定义表情发送的 GIF 或 PNG，并按单文件体积上限自动压缩。
+一个 Windows / macOS 桌面小工具：用本程序打开的浏览器扫码登录dy，自动进入**消息 → 聊天 → 表情图标 → 爱心收藏**并收集表情，先弹出带缩略图的勾选清单，由你决定导出哪几个；只把勾选的表情转换成适合在wx / QQ 中作为自定义表情发送的 GIF 或 PNG，并按单文件体积上限自动压缩。
 
 > 适合个人备份自己聊天表情里的爱心收藏。不是dy官方产品，不调用官方开放接口；页面结构变动时保留了手动兜底，可手动打开聊天与表情面板。
 
@@ -10,6 +10,13 @@
 - **非官方自动化工具**：本程序用自动化浏览器点击dy页面，不是dy官方产品。dy的用户协议等平台规则限制自动化程序、插件或抓取行为；使用本工具**可能违反平台规则并带来账号被限制等风险**，请自行判断是否使用。平台规则以官方最新文本为准。
 - **不绕过限制**：本工具不绕过验证码、不收集密码、不上传 Cookie、不自动发送消息，也不会操作wx或QQ。请勿改造用于批量抓取、骚扰、绕过风控、商业转售或干扰平台运行。
 - **非法律意见**：本说明只是风险提示，不构成法律意见；若用于商业用途或大规模分发，请先咨询专业律师。
+
+## v1.3.0 改了什么
+
+- 新增 **macOS 桌面版**，分别提供 Apple Silicon（`arm64`）与 Intel（`x64`）的 `DyEmojiExporter.app`；首次打开可能需要右键确认，详见下方系统要求。
+- macOS 上自动选择系统自带的中文字体，点击「打开文件夹」使用 Finder，支持 `Command+Enter` 快捷键，并适配选择清单的触控板/滚轮滚动；登录数据保存到 macOS 标准应用数据目录。
+- 浏览器启动逻辑自动区分系统：Windows 仍优先 Edge 再 Chrome；macOS 优先 Chrome 再 Edge，仍然使用本机已安装的浏览器，不捆绑浏览器内核。
+- 新增 macOS 构建脚本（`tools/build_macos.sh`）、GitHub Actions 双架构构建流程（`.github/workflows/build-macos.yml`）与跨平台测试。Windows 版本仍是同一个工具，导出流程没有改变。
 
 ## v1.2.0 改了什么
 
@@ -27,9 +34,13 @@
 
 ## 直接使用
 
-1. 从 [GitHub Releases v1.2.0](https://github.com/beichen23/dy-chat-emoji-exporter/releases/tag/v1.2.0) 下载 `dy收藏表情导出工具_v1.2.0.zip` 并解压运行 `DyEmojiExporter.exe`；也可以按下方「源码与重新构建」在本机构建后运行 `dist\DyEmojiExporter.exe`。
+1. 从 [GitHub Releases v1.3.0](https://github.com/beichen23/dy-chat-emoji-exporter/releases/tag/v1.3.0) 下载对应压缩包：
+   - **Windows**：`dy_emoji_exporter_v1.3.0_windows_x64.zip`，解压后运行 `DyEmojiExporter.exe`。
+   - **macOS Apple Silicon**：`dy_emoji_exporter_v1.3.0_macos_arm64.zip`，解压后打开 `DyEmojiExporter.app`。
+   - **macOS Intel**：`dy_emoji_exporter_v1.3.0_macos_x64.zip`，解压后打开 `DyEmojiExporter.app`。
+   也可以按下方「源码与重新构建」在本机构建。
 2. 默认保存位置是 `图片\DyEmojiExporter`，可点「选择…」修改；单文件上限默认 `约 4.5 MB（推荐）`。
-3. 点「一键开始导出」。程序会打开一个专用的 Microsoft Edge / Google Chrome 浏览器窗口。
+3. 点「一键开始导出」。程序会打开一个专用的 Microsoft Edge / Google Chrome 浏览器窗口（Windows 优先 Edge，macOS 优先 Chrome）。
 4. 首次使用：在浏览器窗口里用dy App 扫码登录。登录状态会保存在本机，以后直接复用。
 5. 登录后程序会进入dy消息页，并**自动打开消息列表里的第一个聊天，再点击输入框旁的表情（笑脸）图标，随后自动切到爱心收藏标签**。这一步不需要你手动点聊天或表情图标。若页面加载较慢或自动动作没有成功，日志会在几秒后提示；这时也可以自己点开任意聊天和表情图标，程序仍会继续自动切爱心标签、读取收藏。
 6. 程序自动滚动读完整份爱心收藏，并生成缩略图清单。此时会弹出**「选择要导出的表情」**窗口：可以点左边的复选框、点图片，或用「全选」「清空选择」。确认后点**「导出所选（N 个）」**；没勾选的表情不会出现在导出结果里。关闭这个窗口或点「取消」，本次导出会取消并清理。
@@ -40,10 +51,11 @@
 ### 系统要求
 
 - Windows 10 / 11（64 位）
-- 本机装有 Microsoft Edge 或 Google Chrome（程序使用系统浏览器，不在 exe 内另装浏览器内核）
+- macOS Apple Silicon 或 Intel（已在 GitHub Actions 的 macOS 15 runner 构建与自检；更旧的 macOS 版本未实测）
+- 本机装有 Microsoft Edge 或 Google Chrome（macOS 不支持 Safari；程序使用系统浏览器，不在应用内另装浏览器内核）
 - 可访问dy的网络、一个可正常登录的dy账号
 
-这是未做商业代码签名的本地构建，Windows 首次运行可能显示 SmartScreen 提示；确认文件来源可信后再选择「更多信息 → 仍要运行」。
+这是未做商业代码签名的构建。Windows 首次运行可能显示 SmartScreen 提示，确认文件来源可信后再选择「更多信息 → 仍要运行」。macOS 首次打开可能提示无法验证开发者：请在 Finder 中右键应用 →「打开」；若仍被拦截，可到「系统设置 → 隐私与安全性」点「仍要打开」。若提示应用已损坏，可先确认文件来自本仓库 Releases，再在终端执行 `xattr -dr com.apple.quarantine DyEmojiExporter.app`。本项目没有 Apple Developer ID 签名与公证。
 
 ## 勾选与导出规则
 
@@ -81,14 +93,14 @@ dy收藏表情_yyyyMMdd_HHmmss/
 
 ## 登录凭据与本机文件
 
-- 登录 Cookie 保存在 `%LOCALAPPDATA%\DyEmojiExporter\browser-profile`（专用浏览器配置），界面设置保存在同目录的 `settings.json`。
+- 登录 Cookie 保存在专用浏览器配置中：Windows 为 `%LOCALAPPDATA%\DyEmojiExporter\browser-profile`，macOS 为 `~/Library/Application Support/DyEmojiExporter/browser-profile`；界面设置保存在同目录的 `settings.json`。
 - 工具不会在聊天、日志中输出 Cookie，也不会把 Cookie 上传到作者服务器；下载图片仅发送到dy的图片地址，转换和打包全部在本机完成。
-- 在共用电脑上，导出结束后可关闭程序并删除 `%LOCALAPPDATA%\DyEmojiExporter\browser-profile` 来退出登录状态，下次需重新扫码。
+- 在共用电脑上，导出结束后可关闭程序并删除上述 `browser-profile` 文件夹来退出登录状态，下次需重新扫码。
 - 不需要提供dy密码，也不要把浏览器配置目录发给别人。
 
 ## 常见问题
 
-**没有弹出浏览器 / 提示找不到浏览器**：请先安装 Microsoft Edge 或 Google Chrome 再重开程序。
+**没有弹出浏览器 / 提示找不到浏览器**：请先安装 Microsoft Edge 或 Google Chrome 再重开程序；macOS 不支持 Safari。
 
 **浏览器跳转到验证码页**：在浏览器窗口内按页面提示完成验证，验证通过后程序会继续检测登录状态。若登录过期，会要求重新扫码。
 
@@ -107,17 +119,19 @@ dy收藏表情_yyyyMMdd_HHmmss/
 在仓库根目录执行以下命令（`.venv`、下载的浏览器驱动和构建产物不会提交到 Git）：
 
 - `main.py`：程序入口、DPI 设置、`--self-test` 自检入口。
-- `exporter/paths.py`：默认保存位置、数据位置和 PyInstaller 资源路径。
-- `exporter/dy.py`：Playwright 启动系统 Edge / Chrome、扫码登录等待、打开dy消息页、自动打开首个聊天并点击表情（笑脸）图标（失败时保留手动兜底）、自动切换到爱心收藏标签、自动滚动收集图片 URL。
+- `exporter/paths.py`：Windows / macOS 默认保存位置、数据位置、资源路径，以及用系统文件管理器打开文件夹。
+- `exporter/dy.py`：Playwright 启动系统 Chrome / Edge（按平台选择）、扫码登录等待、打开dy消息页、自动打开首个聊天并点击表情（笑脸）图标（失败时保留手动兜底）、自动切换到爱心收藏标签、自动滚动收集图片 URL。
 - `exporter/converter.py`：WebP / GIF 解码、GIF 编码、透明通道处理、体积自适应。
 - `exporter/pipeline.py`：下载、预览缩略图、选择闸门（`SelectionGate`）、只转换已选、逐项记录、报告、ZIP 打包、取消清理。
 - `exporter/gui.py`：Tkinter 界面、后台线程、状态显示、表情缩略图勾选窗口。
 - `tests/test_mock_pipeline.py`：不联网的模拟流程测试（成功、单项失败、只转换选中子集、拒绝选择、取消清理、界面状态与勾选传值）。
 - `tests/test_chat_ui_automation.py`：用模拟dy聊天界面的无头浏览器测试，验证自动打开首个聊天 → 点击笑脸 → 切换爱心标签，以及手动兜底和 JS 事件兜底；并确认发送按钮从未被点击。
-- `assets/app.ico`、`assets/app.png`：应用图标（`tools/make_icon.py` 生成）。
+- `tests/test_platform.py`：Windows / macOS 的数据目录、浏览器优先级与打开文件夹行为测试。
+- `assets/app.ico`、`assets/app.icns`、`assets/app.png`：应用图标（`tools/make_icon.py` 生成）。
 - `LICENSE`、`licenses/`、`THIRD_PARTY_NOTICES.txt`：本项目许可证原文和第三方组件许可声明。
 - `tools/make_test_fixtures.py`：用 Pillow 自绘生成 `tests/fixtures/` 下的合成测试图（不含平台表情或第三方作品）。
-- `tools/package_release.py`：把 `dist/DyEmojiExporter.exe`、使用说明、许可证与第三方声明打成 `release/dy收藏表情导出工具_v1.2.0.zip` 并生成校验值。
+- `tools/package_release.py`：按平台把构建产物、使用说明、许可证与第三方声明打包到 `release/dy_emoji_exporter_v<版本>_<平台>_<架构>.zip` 并生成校验值。
+- `tools/build_macos.sh`：在 macOS 上安装/构建 `.app`、写入版本和图标、临时签名、验证架构并做应用内自检；`.github/workflows/build-macos.yml` 在 macOS 15 Apple Silicon 与 Intel runner 上运行它并上传产物。
 - `tools/gui_preview.py`：开发时用 Pillow ImageGrab 保存窗口预览图（支持 ready / selection / done）。
 - `tools/live_probe.py`：开发诊断脚本；用临时浏览器配置访问公开首页与登录弹窗，不扫码。
 
@@ -126,11 +140,11 @@ dy收藏表情_yyyyMMdd_HHmmss/
 ```powershell
 cd C:\path\to\dy-chat-emoji-exporter
 .\.venv\Scripts\python.exe -X utf8 main.py
-.\.venv\Scripts\python.exe -X utf8 -m unittest tests.test_mock_pipeline tests.test_chat_ui_automation -v
+.\.venv\Scripts\python.exe -X utf8 -m unittest tests.test_platform tests.test_mock_pipeline tests.test_chat_ui_automation -v
 .\.venv\Scripts\python.exe -X utf8 main.py --self-test "$env:TEMP\dy_selftest.json"
 ```
 
-`--self-test` 会检查：脚本自绘的合成透明动图转 GIF、Tkinter 主窗口与勾选清单能否创建、打包后的 Playwright 能否启动无头 Edge 并在模拟页面中自动打开首个聊天、点击笑脸图标、切换到爱心标签、收集 2 个表情。Windows 下打包单文件（需在项目根目录执行，`--add-data` 使用绝对路径）：
+`--self-test` 会检查：脚本自绘的合成透明动图转 GIF、Tkinter 主窗口与勾选清单能否创建、打包后的 Playwright 能否启动本机无头 Chrome/Edge 并在模拟页面中自动打开首个聊天、点击笑脸图标、切换到爱心标签、收集 2 个表情。Windows 下打包单文件（需在项目根目录执行，`--add-data` 使用绝对路径）：
 
 ```powershell
 $root = (Get-Location).Path
@@ -143,12 +157,24 @@ Start-Process -Wait -FilePath ".\dist\DyEmojiExporter.exe" -ArgumentList @('--se
 
 构建环境与最终 exe 仅在本机生成，不需要管理员权限，也不会修改系统 Python。
 
+macOS 上需要 Python 3.12、Xcode Command Line Tools 中的 `codesign`，以及本机安装的 Google Chrome 或 Microsoft Edge。安装依赖后执行构建脚本（默认按当前机器架构生成 arm64 或 x64）：
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+bash tools/build_macos.sh
+```
+
+脚本会在 `dist/DyEmojiExporter.app` 生成应用，做 ad-hoc 签名并运行应用内自检，最终把 zip 放到 `release/`。推送本仓库后，可在 GitHub 的 **Actions → Build macOS app → Run workflow** 手动构建；`dy-macos-arm64` 与 `dy-macos-x64` 各会上传一个包含压缩包的 artifact。构建由 GitHub 提供，不需要 Mac 本机；仓库的 Actions 使用手册触发的 `workflow_dispatch`，不会自动发布 Release。
+
 ## 已验证范围与限制
 
 - 仓库现在只附带 `tools/make_test_fixtures.py` 自绘的合成测试图。已用合成图和历史开发期本地样张验证动态 WebP 转 GIF、透明背景、静态 PNG、缩放 / 抽帧后体积满足上限；公开仓库不包含平台表情原图或真实收藏截图。
 - 已对照dy当前聊天前端（IM 模块）确认：爱心收藏标签为 `Custom`，接口使用 `/aweme/v1/web/im/resource/list/aggregation/` 和 `scenes=CUSTOM_STICKER_PAGE`，图片位于 `.emojiEmojiItememojiItem` 卡片里，滚动容器为 `.componentsemojitabPanel`。
 - 已用无登录的实时浏览器探测访问dy公开页面与登录弹窗；无登录状态无法取得任何人的聊天表情列表。
 - 已用模拟聊天页面验证：聊天行按 `mousedown` 选择、`msg-input` 内笑脸图标点击、首个聊天自动打开、点击笑脸、自动切换爱心标签并滚动收集；离线单元测试覆盖选择子集、未选不导出、取消清理、GUI 勾选交接；对重新打包后的 exe 做内建自检（转换 + 窗口 + 打包后的 Playwright 浏览器）。
+- v1.3.0 在 Windows 上通过跨平台单元测试并重新打包、做 exe 内建自检；macOS arm64 / x64 产物由 GitHub Actions 在真实的 macOS runner 上构建并完成应用内自检，不要求 Mac 本机。两平台均为临时签名，未做 Apple 公证。
 - **真实账号扫码登录、真实聊天爱心收藏列表的线上导出无法在无人值守的构建环境中代你完成**。聊天列表、会话行、消息输入框和笑脸图标的 DOM 结构来自当前dy线上前端包（IM build 1.0.0.1367）；如果登录后页面改版、自动打开聊天或表情失败，请按界面提示手动点开任意聊天和笑脸图标、手动点爱心标签。若仍异常，把界面日志里的错误信息发来再修。
 
 ## 许可证

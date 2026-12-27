@@ -99,6 +99,7 @@ def run_self_test(output_path: Path) -> int:
             JS_FIND_SCOPE,
             JS_PANEL_STATE,
             collect_emoji_items,
+            launch_headless_browser,
             wait_until_heart_favorites,
         )
 
@@ -153,7 +154,7 @@ def run_self_test(output_path: Path) -> int:
         }
         </script></body></html>"""
         with sync_playwright() as pw:
-            browser = pw.chromium.launch(channel="msedge", headless=True)
+            browser, browser_label = launch_headless_browser(pw)
             page = browser.new_page(viewport={"width": 1100, "height": 760})
             page.set_content(html)
             cancel = threading.Event()
@@ -173,7 +174,7 @@ def run_self_test(output_path: Path) -> int:
             assert any("自动" in line for line in logs), logs
             browser.close()
         result["checks"]["playwright"] = (
-            "ok: Edge headless, first chat + smiley auto-opened, "
+            f"ok: {browser_label} headless, first chat + smiley auto-opened, "
             f"heart tab auto-switched + collected {len(got.items)} items"
         )
         result["ok"] = True
