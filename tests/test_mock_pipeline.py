@@ -212,9 +212,13 @@ class GuiFlowTests(unittest.TestCase):
         app._start_export()
         deadline = time.time() + 5
         while app.running and time.time() < deadline:
-            root.update()
+            # withdrawn Tk roots on macOS do not reliably service after() timers
+            # inside update(), so drain the worker queue explicitly here.
+            app._poll_queue()
+            root.update_idletasks()
             time.sleep(0.01)
-        root.update()
+        app._poll_queue()
+        root.update_idletasks()
         self.assertFalse(app.running)
         self.assertIn("导出完成", app.status_var.get())
         self.assertEqual(str(app.start_btn["state"]), "normal")
@@ -274,7 +278,8 @@ class GuiFlowTests(unittest.TestCase):
         app._start_export()
         deadline = time.time() + 5
         while app.selection_dialog is None and time.time() < deadline:
-            root.update()
+            app._poll_queue()
+            root.update_idletasks()
             time.sleep(0.01)
         self.assertIsNotNone(app.selection_dialog)
         self.assertEqual(len(app._selection_vars), 2)
@@ -287,9 +292,11 @@ class GuiFlowTests(unittest.TestCase):
         app._confirm_selection()
         deadline = time.time() + 5
         while app.running and time.time() < deadline:
-            root.update()
+            app._poll_queue()
+            root.update_idletasks()
             time.sleep(0.01)
-        root.update()
+        app._poll_queue()
+        root.update_idletasks()
         self.assertEqual(chosen_seen, [{"key_two"}])
         self.assertFalse(app.running)
         self.assertIn("导出完成", app.status_var.get())
