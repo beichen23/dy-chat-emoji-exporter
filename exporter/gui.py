@@ -11,11 +11,13 @@ import threading
 import time
 import traceback
 from typing import Any
+import webbrowser
 
 import tkinter as tk
 import tkinter.font as tkfont
 from tkinter import filedialog, messagebox, ttk
 
+from .converter import COMPRESSION_CUSTOM, COMPRESSION_QUALITY, COMPRESSION_SIZE
 from .paths import default_data_dir, default_output_dir, open_in_file_manager, resource_path
 from .pipeline import (
     APP_NAME,
@@ -25,6 +27,7 @@ from .pipeline import (
     format_size,
     worker_main,
 )
+from .updater import UpdateInfo, check_for_update
 
 
 COLORS = {
@@ -48,20 +51,43 @@ COLORS = {
 
 # label, bytes. Exact binary multiples so displayed "4.50 MB" matches the cap.
 SIZE_OPTIONS: list[tuple[str, int]] = [
-    ("约 1 MB", 1 * 1024 * 1024),
-    ("约 2 MB", 2 * 1024 * 1024),
-    ("约 4.5 MB（推荐）", int(4.5 * 1024 * 1024)),
-    ("约 8 MB（更清晰）", 8 * 1024 * 1024),
+    ("上限 1 MB", 1 * 1024 * 1024),
+    ("上限 2 MB", 2 * 1024 * 1024),
+    ("上限 4.5 MB", int(4.5 * 1024 * 1024)),
+    ("上限 8 MB（推荐）", 8 * 1024 * 1024),
+]
+LEGACY_SIZE_LABELS = {
+    "约 1 MB": "上限 1 MB",
+    "约 2 MB": "上限 2 MB",
+    "约 4.5 MB（推荐）": "上限 4.5 MB",
+    "约 8 MB（更清晰）": "上限 8 MB（推荐）",
+}
+DEFAULT_SIZE_LABEL = SIZE_OPTIONS[-1][0]
+
+# label, internal strategy key, short explanation for the settings row
+COMPRESSION_OPTIONS: list[tuple[str, str, str]] = [
+    ("画质优先（推荐）", COMPRESSION_QUALITY, "保留原尺寸、帧和颜色；超限时只缩小画面。"),
+    ("体积优先", COMPRESSION_SIZE, "超限时可缩小、抽帧、降色；GIF 从 240px 起。"),
+    ("自定义", COMPRESSION_CUSTOM, "按下方勾选执行；仅超过上限时生效。"),
 ]
 
 
 class ExporterApp:
-    def __init__(self, root: tk.Tk, *, data_dir: Path | None = None) -> None:
+    def __init__(
+        self,
+        root: tk.Tk,
+        *,
+        data_dir: Path | None = None,
+        auto_check_updates: bool = True,
+    ) -> None:
         self.root = root
         self.data_dir = Path(data_dir) if data_dir else default_data_dir()
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.settings_path = self.data_dir / "settings.json"
         self._window_icon: tk.PhotoImage | None = None
+        self._auto_update_enabled = bool(auto_check_updates)
+        self.update_info: UpdateInfo | None = None
+        self.update_checking = False
 
         self.ui_font = self._pick_font((
             "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Hiragino Sans GB",
@@ -101,6 +127,8 @@ class ExporterApp:
         if sys.platform == "darwin":
             self.root.bind("<Command-Return>", lambda event: self._start_export())
         self._poll_queue()
+        if self._auto_update_enabled:
+            self.root.after(1200, self._auto_check_update)
 
     # ------------------------------------------------------------------ setup
     def _pick_font(self, candidates: tuple[str, ...]) -> str:
@@ -134,8 +162,8 @@ class ExporterApp:
                     self.root.iconbitmap(default=str(icon))
             except Exception:
                 pass
-        self.root.minsize(940, 700)
-        w, h = 1060, 790
+        self.root.minsize(940, 720)
+        w, h = 1060, 840
         try:
             sw = self.root.winfo_screenwidth()
             sh = self.root.winfo_screenheight()
@@ -159,14 +187,27 @@ class ExporterApp:
             out_path = default_output_dir()
         self.output_var = tk.StringVar(value=str(out_path))
         labels = [x[0] for x in SIZE_OPTIONS]
-        chosen = saved.get("size_label")
-        self.size_var = tk.StringVar(value=chosen if chosen in labels else SIZE_OPTIONS[2][0])
+        chosen = str(saved.get("size_label") or "")
+        chosen = LEGACY_SIZE_LABELS.get(chosen, chosen)
+        self.size_var = tk.StringVar(value=chosen if chosen in labels else DEFAULT_SIZE_LABEL)
+        strategy = str(saved.get("compression_strategy") or COMPRESSION_QUALITY)
+        labels_by_strategy = {key: label for label, key, _hint in COMPRESSION_OPTIONS}
+        if strategy not in labels_by_strategy:
+            strategy = COMPRESSION_QUALITY
+        self.compression_var = tk.StringVar(value=labels_by_strategy[strategy])
+        self.allow_resize_var = tk.BooleanVar(value=bool(saved.get("custom_resize", True)))
+        self.allow_drop_frames_var = tk.BooleanVar(value=bool(saved.get("custom_drop_frames", False)))
+        self.allow_palette_reduce_var = tk.BooleanVar(value=bool(saved.get("custom_palette_reduce", False)))
 
     def _save_settings(self) -> None:
         try:
             data = {
                 "output_dir": self.output_var.get().strip(),
                 "size_label": self.size_var.get(),
+                "compression_strategy": self._compression_key(),
+                "custom_resize": bool(self.allow_resize_var.get()),
+                "custom_drop_frames": bool(self.allow_drop_frames_var.get()),
+                "custom_palette_reduce": bool(self.allow_palette_reduce_var.get()),
             }
             self.settings_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
         except Exception:
@@ -285,9 +326,44 @@ class ExporterApp:
         )
         self.size_box.pack(side="left")
         self._label(
-            row2, "超出上限会自动缩小画面、抽帧、降色；GIF 默认最长边 240px。",
+            row2, "只是上限，不是压缩目标；不会为了接近上限而刻意降低画质。",
             fg=COLORS["muted"], font=(self.ui_font, 9),
         ).pack(side="left", padx=(12, 0))
+
+        row3 = tk.Frame(fields, bg=COLORS["card"])
+        row3.pack(fill="x", pady=(10, 0))
+        self._label(row3, "压缩策略", fg=COLORS["muted"], width=10, anchor="w").pack(side="left")
+        self.compression_box = ttk.Combobox(
+            row3, textvariable=self.compression_var, values=[x[0] for x in COMPRESSION_OPTIONS],
+            state="readonly", font=(self.ui_font, 10), width=22,
+        )
+        self.compression_box.pack(side="left")
+        self.compression_box.bind("<<ComboboxSelected>>", lambda _e: self._on_compression_changed())
+        self.compression_hint_var = tk.StringVar(value="")
+        tk.Label(
+            row3, textvariable=self.compression_hint_var,
+            bg=COLORS["card"], fg=COLORS["muted"], font=(self.ui_font, 9),
+        ).pack(side="left", padx=(12, 0))
+
+        row4 = tk.Frame(fields, bg=COLORS["card"])
+        row4.pack(fill="x", pady=(8, 0))
+        self._label(row4, "自定义选项", fg=COLORS["muted"], width=10, anchor="w").pack(side="left")
+        self.custom_checkbuttons: list[tk.Checkbutton] = []
+        for text, variable in (
+            ("允许缩小画面", self.allow_resize_var),
+            ("允许抽帧", self.allow_drop_frames_var),
+            ("允许降低颜色数", self.allow_palette_reduce_var),
+        ):
+            check = tk.Checkbutton(
+                row4, text=text, variable=variable, command=self._on_compression_changed,
+                font=(self.ui_font, 9), bg=COLORS["card"], fg=COLORS["text"],
+                activebackground=COLORS["card"], activeforeground=COLORS["text"],
+                disabledforeground="#98a2b3", selectcolor=COLORS["card"],
+                highlightthickness=0, bd=0, padx=0, pady=0, cursor="hand2",
+            )
+            check.pack(side="left", padx=(0, 16))
+            self.custom_checkbuttons.append(check)
+        self._on_compression_changed(save=False)
 
         # --- action card
         action = self._card(body)
@@ -367,7 +443,7 @@ class ExporterApp:
         log_wrap = tk.Frame(log_card, bg=COLORS["log_bg"])
         log_wrap.pack(fill="both", expand=True, padx=20, pady=(9, 16))
         self.log_text = tk.Text(
-            log_wrap, height=11, wrap="word", bg=COLORS["log_bg"], fg=COLORS["log_fg"],
+            log_wrap, height=8, wrap="word", bg=COLORS["log_bg"], fg=COLORS["log_fg"],
             insertbackground="#ffffff", relief="flat", bd=0, padx=12, pady=10,
             font=(self.ui_font, 9), state="disabled", spacing1=2, spacing3=2,
         )
@@ -380,11 +456,15 @@ class ExporterApp:
         self.log_text.tag_configure("warn", foreground="#fcd34d")
         self.log_text.tag_configure("dim", foreground="#94a3b8")
 
+        footer = tk.Frame(body, bg=COLORS["bg"])
+        footer.pack(fill="x", pady=(2, 0))
         shortcut = "Command+Enter" if sys.platform == "darwin" else "Ctrl+Enter"
         tk.Label(
-            body, text=f"按 {shortcut} 也可以开始；运行中可随时点击“取消”。关闭工具后不会在后台继续。",
+            footer, text=f"按 {shortcut} 也可以开始；运行中可随时点击“取消”。关闭工具后不会在后台继续。",
             bg=COLORS["bg"], fg="#8a94a6", font=(self.ui_font, 9),
-        ).pack(anchor="w", pady=(2, 0))
+        ).pack(side="left")
+        self.update_btn = self._small_button(footer, "检查更新", self._on_update_button)
+        self.update_btn.pack(side="right")
 
     def _small_button(self, parent: tk.Widget, text: str, command: Any) -> tk.Button:
         return tk.Button(
@@ -479,7 +559,126 @@ class ExporterApp:
         for name, value in SIZE_OPTIONS:
             if name == label:
                 return value
-        return SIZE_OPTIONS[2][1]
+        return SIZE_OPTIONS[-1][1]
+
+    def _compression_key(self) -> str:
+        label = self.compression_var.get()
+        for name, key, _hint in COMPRESSION_OPTIONS:
+            if name == label:
+                return key
+        return COMPRESSION_QUALITY
+
+    def _compression_hint(self, key: str) -> str:
+        for _name, option_key, hint in COMPRESSION_OPTIONS:
+            if option_key == key:
+                return hint
+        return COMPRESSION_OPTIONS[0][2]
+
+    def _on_compression_changed(self, save: bool = True) -> None:
+        key = self._compression_key()
+        self.compression_hint_var.set(self._compression_hint(key))
+        custom = key == COMPRESSION_CUSTOM
+        for check in getattr(self, "custom_checkbuttons", []):
+            check.configure(state="normal" if custom else "disabled", cursor="hand2" if custom else "arrow")
+        if save:
+            self._save_settings()
+
+    # ------------------------------------------------------- update checking
+    def _auto_check_update(self) -> None:
+        if not self._closing:
+            self._start_update_check(silent=True)
+
+    def _start_update_check(self, *, silent: bool) -> None:
+        if self.update_checking:
+            return
+        self.update_checking = True
+        try:
+            self.update_btn.configure(state="disabled", text="检查更新…")
+        except Exception:
+            pass
+
+        def work() -> None:
+            error = ""
+            info: UpdateInfo | None = None
+            try:
+                info = check_for_update(APP_VERSION)
+            except Exception as exc:
+                error = str(exc) or type(exc).__name__
+            self.message_queue.put({
+                "type": "update_checked", "info": info, "error": error, "silent": silent,
+            })
+
+        threading.Thread(target=work, name="dy-update-checker", daemon=True).start()
+
+    def _on_update_button(self) -> None:
+        if self.update_info is not None:
+            self._open_update_page(self.update_info)
+            return
+        self._start_update_check(silent=False)
+
+    def _open_update_page(self, info: UpdateInfo) -> None:
+        try:
+            opened = webbrowser.open(info.page_url, new=2)
+        except Exception as exc:
+            messagebox.showerror("无法打开更新页面", f"{exc}\n\n下载页：{info.page_url}", parent=self.root)
+            return
+        if not opened:
+            try:
+                self.root.clipboard_clear()
+                self.root.clipboard_append(info.page_url)
+            except Exception:
+                pass
+            messagebox.showinfo(
+                "请打开下载页面",
+                f"未能自动打开浏览器，下载链接已复制到剪贴板：\n{info.page_url}",
+                parent=self.root,
+            )
+
+    def _reset_update_button(self) -> None:
+        self.update_btn.configure(state="normal", text="检查更新", bg="#f1f4f8", fg=COLORS["text"])
+
+    def _handle_update_result(self, message: dict[str, Any]) -> None:
+        self.update_checking = False
+        info = message.get("info")
+        error = str(message.get("error") or "")
+        silent = bool(message.get("silent"))
+        if isinstance(info, UpdateInfo):
+            self.update_info = info
+            try:
+                self.update_btn.configure(
+                    state="normal", text=f"发现新版本 v{info.version}",
+                    bg="#fff4e5", fg=COLORS["warn"], activebackground="#ffead1",
+                )
+            except Exception:
+                pass
+            if self._closing:
+                return
+            open_page = messagebox.askyesno(
+                "发现新版本",
+                f"当前版本：v{APP_VERSION}\n最新版本：v{info.version}\n\n"
+                "本工具不会自动下载或安装更新。\n"
+                "是否打开 GitHub Release 页面查看新版本和下载？",
+                parent=self.root,
+            )
+            if open_page:
+                self._open_update_page(info)
+            return
+
+        self.update_info = None
+        try:
+            self._reset_update_button()
+        except Exception:
+            pass
+        if silent or self._closing:
+            return
+        if error:
+            messagebox.showwarning(
+                "检查更新失败",
+                f"暂时无法检查更新：\n{error}\n\n不影响导出功能，可以稍后再试。",
+                parent=self.root,
+            )
+        else:
+            messagebox.showinfo("已是最新版本", f"当前 v{APP_VERSION} 已是最新版本。", parent=self.root)
 
     # ------------------------------------------------------ selection dialog
     def _open_selection_dialog(self, message: dict[str, Any]) -> None:
@@ -618,7 +817,7 @@ class ExporterApp:
                 hint_text = "预览失败 · 仍可勾选"
                 hint_color = COLORS["warn"]
             else:
-                hint_color = COLORS["muted"]
+                hint_color = COLORS["text"]
             tk.Label(
                 card, text=hint_text, bg="#ffffff", fg=hint_color,
                 font=(self.ui_font, 8),
@@ -781,7 +980,15 @@ class ExporterApp:
         self._set_phase_ui("running")
         self._progress_indeterminate()
         self.cancel_event = threading.Event()
-        config = ExportConfig(output_dir=output, data_dir=self.data_dir, max_bytes=self._max_bytes())
+        config = ExportConfig(
+            output_dir=output,
+            data_dir=self.data_dir,
+            max_bytes=self._max_bytes(),
+            compression_strategy=self._compression_key(),
+            allow_resize=bool(self.allow_resize_var.get()),
+            allow_drop_frames=bool(self.allow_drop_frames_var.get()),
+            allow_palette_reduce=bool(self.allow_palette_reduce_var.get()),
+        )
         self._append_log("开始导出，登录配置保存在本机，不会上传到其他地方。")
 
         def work() -> None:
@@ -906,6 +1113,8 @@ class ExporterApp:
                 self._progress_determinate(current, total)
                 self.status_var.set(f"正在处理表情  {current} / {total}")
                 self.detail_var.set(str(message.get("text") or ""))
+        elif mtype == "update_checked":
+            self._handle_update_result(message)
         elif mtype == "done":
             self._finish_success(message.get("manifest") or {})
         elif mtype == "error":
@@ -930,11 +1139,13 @@ class ExporterApp:
         self._current_step = 5
         success = int(manifest.get("succeeded") or 0)
         failed = int(manifest.get("failed") or 0)
+        over_limit = int(manifest.get("over_limit") or 0)
         found = int(manifest.get("found") or 0)
         selected = int(manifest.get("selected", found) or 0)
         self.status_var.set(
             f"导出完成：成功 {success} / 已选 {selected} 个"
             + (f"，失败 {failed} 个" if failed else "")
+            + (f"，{over_limit} 个仍超过上限" if over_limit else "")
             + (f"（爱心收藏共 {found} 个）" if selected != found else "")
         )
         zip_path = manifest.get("zip")
@@ -949,10 +1160,15 @@ class ExporterApp:
             self._append_log("导出完成。可点击“打开本次发送用文件夹”查看 GIF/PNG。", "ok")
         else:
             self.detail_var.set("导出完成。")
-        if failed:
-            warnings = manifest.get("warnings") or []
-            if warnings:
-                self._append_log("注意：" + "；".join(str(w) for w in warnings), "warn")
+        if over_limit:
+            self._append_log(
+                f"注意：有 {over_limit} 个文件在当前压缩策略允许的范围内处理后仍超过上限；"
+                "没有为了凑上限继续强行降低画质，详见导出说明和 manifest.json。",
+                "warn",
+            )
+        warnings = manifest.get("warnings") or []
+        if warnings:
+            self._append_log("注意：" + "；".join(str(w) for w in warnings), "warn")
 
     def _finish_error(self, text: str, detail: str) -> None:
         self._close_selection_dialog()
@@ -1001,4 +1217,4 @@ def launch_gui(data_dir: Path | None = None) -> None:
     root.mainloop()
 
 
-__all__ = ["ExporterApp", "SIZE_OPTIONS", "launch_gui"]
+__all__ = ["COMPRESSION_OPTIONS", "ExporterApp", "LEGACY_SIZE_LABELS", "SIZE_OPTIONS", "launch_gui"]

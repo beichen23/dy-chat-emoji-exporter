@@ -19,7 +19,12 @@ import zipfile
 from PIL import Image, ImageDraw
 
 from .converter import (
+    COMPRESSION_CUSTOM,
+    COMPRESSION_LABELS,
+    COMPRESSION_QUALITY,
+    COMPRESSION_SIZE,
     DEFAULT_MAX_BYTES,
+    CompressionPolicy,
     ConversionError,
     convert_bytes_to_files,
     sniff_format,
@@ -40,7 +45,7 @@ from .dy import (
 
 
 APP_NAME = "dy收藏表情导出工具"
-APP_VERSION = "1.3.0"
+APP_VERSION = "1.4.0"
 MANIFEST_NAME = "manifest.json"
 REPORT_NAME = "导出说明.txt"
 READY_DIR_NAME = "发送用"
@@ -139,6 +144,10 @@ class ExportConfig:
     output_dir: Path
     data_dir: Path
     max_bytes: int = DEFAULT_MAX_BYTES
+    compression_strategy: str = COMPRESSION_QUALITY
+    allow_resize: bool = True
+    allow_drop_frames: bool = False
+    allow_palette_reduce: bool = False
 
 
 def create_session_directory(output_root: Path) -> Path:
@@ -262,16 +271,37 @@ def _write_report(
     lines.append(f"  失败：{manifest.get('failed', 0)} 个")
     lines.append(f"  发送用文件总体积：{format_size(int(manifest.get('ready_total_bytes', 0)))}")
     lines.append(f"  原图备份总体积：{format_size(int(manifest.get('original_total_bytes', 0)))}")
-    lines.append(f"  单个文件目标上限：不超过 {format_size(int(manifest.get('max_bytes', DEFAULT_MAX_BYTES)))}")
+    lines.append(f"  单个文件体积上限：{format_size(int(manifest.get('max_bytes', DEFAULT_MAX_BYTES)))}")
+    over_limit = int(manifest.get("over_limit", 0))
+    if over_limit:
+        lines.append(f"  仍超过上限：{over_limit} 个（原因和备注见 manifest.json 或各文件的 note 字段）")
     lines.append("")
     lines.append("转换方式")
     lines.append("  · 来源：dy → 消息 → 聊天（自动打开首个聊天）→ 自动点击表情图标 → 爱心收藏标签。")
     lines.append("  · 只导出你在缩略图勾选清单里选中的表情；未勾选的不会保存、转换或打包。")
     lines.append("    （为显示缩略图会临时读取图片，但未勾选的不会写入导出文件夹，内存中用完即丢。）")
+    compression = manifest.get("compression") or {}
+    strategy = str(compression.get("strategy") or COMPRESSION_QUALITY)
+    label = COMPRESSION_LABELS.get(strategy, "画质优先")
+    if strategy == COMPRESSION_QUALITY:
+        mode_detail = "保留原图尺寸、帧和颜色数（最多 256 色）；只有单个文件超过上限时才缩小画面，不抽帧、不额外降色。"
+    elif strategy == COMPRESSION_SIZE:
+        mode_detail = "从 240px 工作边长开始；超限时自动缩小画面、抽帧并降低颜色数，尽量压到上限以内。"
+    else:
+        switches: list[str] = []
+        if compression.get("allow_resize", True):
+            switches.append("缩小画面")
+        if compression.get("allow_drop_frames", False):
+            switches.append("抽帧")
+        if compression.get("allow_palette_reduce", False):
+            switches.append("降低颜色数")
+        mode_detail = ("超限时允许：" + "、".join(switches) + "。") if switches else "不做额外压缩，仅转换格式。"
+    lines.append(f"  · 压缩策略：{label}——{mode_detail}")
+    lines.append("  · 体积上限只是上限，不是压缩目标；不会为了接近上限而刻意降低画质。")
     lines.append("  · 动态 WebP → GIF：保留帧顺序、每帧时长、循环和透明背景。")
-    lines.append("    GIF 工作边长默认不超过 240px；如果超过单文件体积上限，")
-    lines.append("    程序会自动缩小画面、抽帧并降低颜色数，直到体积达标或已尽力压缩。")
-    lines.append("  · 静态 WebP/PNG → PNG：保留透明背景；只有 PNG 超过体积上限时才缩小。")
+    lines.append("  · 静态 WebP/PNG → PNG：保留透明背景；只有策略允许且 PNG 超过上限时才缩小。")
+    if over_limit:
+        lines.append("  · 有文件在策略允许的范围内处理后仍超过上限；它们没有被强行降到不可接受的低画质。")
     lines.append("  · 原图不做任何修改，单独保存在「原图备份」中。")
     lines.append("")
     lines.append("使用提示")
@@ -345,6 +375,12 @@ def run_export(
     session_dir: Path | None = None
     zip_path: Path | None = None
     context: Any = None
+    policy = CompressionPolicy(
+        strategy=config.compression_strategy,
+        allow_resize=config.allow_resize,
+        allow_drop_frames=config.allow_drop_frames,
+        allow_palette_reduce=config.allow_palette_reduce,
+    )
     manifest: dict[str, Any] = {
         "app": APP_NAME,
         "version": APP_VERSION,
@@ -358,6 +394,8 @@ def run_export(
         "ready_total_bytes": 0,
         "original_total_bytes": 0,
         "max_bytes": int(config.max_bytes),
+        "compression": policy.to_dict(),
+        "over_limit": 0,
         "items": [],
         "warnings": [],
     }
@@ -549,6 +587,10 @@ def run_export(
                             data,
                             ready_dir / base_name,
                             max_bytes=int(config.max_bytes),
+                            compression_strategy=policy.strategy,
+                            allow_resize=policy.allow_resize,
+                            allow_drop_frames=policy.allow_drop_frames,
+                            allow_palette_reduce=policy.allow_palette_reduce,
                         )
                         record["ready"] = {
                             "file": f"{READY_DIR_NAME}/{out.name}",
@@ -561,6 +603,9 @@ def run_export(
                             "size_bytes": result.size_bytes,
                             "note": result.note,
                             "target_limit_bytes": int(config.max_bytes),
+                            "compression_strategy": result.strategy,
+                            "colors": result.colors,
+                            "within_limit": result.within_limit,
                             "original_width": result.original_width,
                             "original_height": result.original_height,
                             "original_frames": result.original_frames,
@@ -572,6 +617,8 @@ def run_export(
                         successful += 1
                         manifest["ready_total_bytes"] += result.size_bytes
                         manifest["original_total_bytes"] += len(data)
+                        if not result.within_limit:
+                            manifest["over_limit"] += 1
                         note = f"（{result.note}）" if result.note else ""
                         _log(emit, (
                             f"[{idx}/{len(items)}] {out.name}  {result.width}×{result.height}"
@@ -623,7 +670,10 @@ def run_export(
                     )
                 if cancel_event.is_set():
                     raise CollectionCancelled()
-                _log(emit, f"全部完成：成功 {successful} 个，失败 {failed} 个。")
+                summary = f"全部完成：成功 {successful} 个，失败 {failed} 个。"
+                if manifest["over_limit"]:
+                    summary += f" 其中 {manifest['over_limit']} 个在策略允许的压缩后仍超过上限，详见导出说明。"
+                _log(emit, summary)
                 return manifest
             finally:
                 if context is not None:

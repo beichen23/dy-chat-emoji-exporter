@@ -1,6 +1,6 @@
-# dy收藏表情导出工具 v1.3.0
+# dy收藏表情导出工具 v1.4.0
 
-一个 Windows / macOS 桌面小工具：用本程序打开的浏览器扫码登录dy，自动进入**消息 → 聊天 → 表情图标 → 爱心收藏**并收集表情，先弹出带缩略图的勾选清单，由你决定导出哪几个；只把勾选的表情转换成适合在wx / QQ 中作为自定义表情发送的 GIF 或 PNG，并按单文件体积上限自动压缩。
+一个 Windows / macOS 桌面小工具：用本程序打开的浏览器扫码登录dy，自动进入**消息 → 聊天 → 表情图标 → 爱心收藏**并收集表情，先弹出带缩略图的勾选清单，由你决定导出哪几个；只把勾选的表情转换成适合在wx / QQ 中作为自定义表情发送的 GIF 或 PNG，并可按画质优先、体积优先或自定义策略适配单文件体积上限。
 
 > 适合个人备份自己聊天表情里的爱心收藏。不是dy官方产品，不调用官方开放接口；页面结构变动时保留了手动兜底，可手动打开聊天与表情面板。
 
@@ -10,6 +10,15 @@
 - **非官方自动化工具**：本程序用自动化浏览器点击dy页面，不是dy官方产品。dy的用户协议等平台规则限制自动化程序、插件或抓取行为；使用本工具**可能违反平台规则并带来账号被限制等风险**，请自行判断是否使用。平台规则以官方最新文本为准。
 - **不绕过限制**：本工具不绕过验证码、不收集密码、不上传 Cookie、不自动发送消息，也不会操作wx或QQ。请勿改造用于批量抓取、骚扰、绕过风控、商业转售或干扰平台运行。
 - **非法律意见**：本说明只是风险提示，不构成法律意见；若用于商业用途或大规模分发，请先咨询专业律师。
+
+## v1.4.0 改了什么
+
+- **重做压缩策略**：单文件大小上限现在只是上限，不是压缩目标。默认「**画质优先**」：小图不再为了接近上限而被强行放大或压坏；GIF 保留原图尺寸、帧数和最高 256 色，只有单个文件超过上限时才缩小画面，**不抽帧、不额外降色**。
+- 新增「**体积优先**」：GIF 从 240 px 工作边长开始，若超过上限会自动缩小、抽帧、降低颜色数，尽量压进上限。新增「**自定义**」：可分别勾选是否允许缩小画面、抽帧、降低颜色数；只在文件超过上限时生效。三个策略都会保存。
+- 若按当前策略尽力后仍超过上限，界面、`导出说明.txt` 和 `manifest.json` 都会如实显示数量与原因，不会为了凑上限继续把画质压到不可接受。默认单文件上限改为 **8 MB**（只是上限，不代表会主动压到 8 MB）。
+- 新增**检查更新**：启动后会后台读取 GitHub 最新 Release；有更新时弹出询问，并只打开 GitHub Release 页面，不自动下载或安装。界面无更新时按钮仍为「检查更新」；检查失败不影响导出。
+- 缩略图勾选清单中的类型提示文字改为黑色，按钮、背景和其他配色保持不变。
+- 同步更新内置自检、单元测试、使用说明，并重新打包 Windows / macOS 产物。
 
 ## v1.3.0 改了什么
 
@@ -34,12 +43,12 @@
 
 ## 直接使用
 
-1. 从 [GitHub Releases v1.3.0](https://github.com/beichen23/dy-chat-emoji-exporter/releases/tag/v1.3.0) 下载对应压缩包：
-   - **Windows**：`dy_emoji_exporter_v1.3.0_windows_x64.zip`，解压后运行 `DyEmojiExporter.exe`。
-   - **macOS Apple Silicon**：`dy_emoji_exporter_v1.3.0_macos_arm64.zip`，解压后打开 `DyEmojiExporter.app`。
-   - **macOS Intel**：`dy_emoji_exporter_v1.3.0_macos_x64.zip`，解压后打开 `DyEmojiExporter.app`。
+1. 从 [GitHub Releases v1.4.0](https://github.com/beichen23/dy-chat-emoji-exporter/releases/tag/v1.4.0) 下载对应压缩包：
+   - **Windows**：`dy_emoji_exporter_v1.4.0_windows_x64.zip`，解压后运行 `DyEmojiExporter.exe`。
+   - **macOS Apple Silicon**：`dy_emoji_exporter_v1.4.0_macos_arm64.zip`，解压后打开 `DyEmojiExporter.app`。
+   - **macOS Intel**：`dy_emoji_exporter_v1.4.0_macos_x64.zip`，解压后打开 `DyEmojiExporter.app`。
    也可以按下方「源码与重新构建」在本机构建。
-2. 默认保存位置是 `图片\DyEmojiExporter`，可点「选择…」修改；单文件上限默认 `约 4.5 MB（推荐）`。
+2. 默认保存位置是 `图片\DyEmojiExporter`，可点「选择…」修改；单文件上限可选 1 / 2 / 4.5 / 8 MB，默认 `上限 8 MB（推荐）`，压缩策略默认「画质优先（推荐）」。
 3. 点「一键开始导出」。程序会打开一个专用的 Microsoft Edge / Google Chrome 浏览器窗口（Windows 优先 Edge，macOS 优先 Chrome）。
 4. 首次使用：在浏览器窗口里用dy App 扫码登录。登录状态会保存在本机，以后直接复用。
 5. 登录后程序会进入dy消息页，并**自动打开消息列表里的第一个聊天，再点击输入框旁的表情（笑脸）图标，随后自动切到爱心收藏标签**。这一步不需要你手动点聊天或表情图标。若页面加载较慢或自动动作没有成功，日志会在几秒后提示；这时也可以自己点开任意聊天和表情图标，程序仍会继续自动切爱心标签、读取收藏。
@@ -87,8 +96,10 @@ dy收藏表情_yyyyMMdd_HHmmss/
 
 - **动态 WebP / GIF → GIF**：保留帧顺序、每帧时长、循环和透明背景。
 - **静态图片 → PNG**：保留透明背景；原始尺寸过大时才会缩小。
-- GIF 刚开始处理时最长边不超过 240 px，避免一上来就生成几 MB、几十 MB 的大文件。若仍超过所选单文件上限，会自动缩小画面、抽帧并降低颜色数，直到不超过目标或已尽力压缩。
-- 转换后会读回文件并报告实际体积、尺寸、帧数和调整说明。压缩目标不能保证一定满足wx / QQ 各版本、各平台的所有限制；想更稳妥可在界面选择 `约 1 MB` 后重新导出。
+- **画质优先（默认）**：上限只是上限。文件本来没超限就保留原尺寸、帧和颜色，不做无意义压缩；GIF 超过上限时只缩小画面，不抽帧、不额外降色（GIF 格式最多 256 色）。如果缩到允许的最低档仍超限，会保留较高画质并明确标记超限。
+- **体积优先**：GIF 从最长边 240 px 起处理；超过上限时允许缩小画面、抽帧、降色，尽量压到上限以内。适合优先追求小体积的场景。
+- **自定义**：可分别决定是否允许缩小画面、抽帧、降低颜色数；这些动作只在文件超过上限时触发。全部关闭时只转换格式，不为了体积额外牺牲画质。
+- 转换后会读回文件并报告实际体积、尺寸、帧数、颜色数和调整说明。不同wx / QQ 版本、平台对大小、尺寸、帧数的限制不同；上限只是本工具的上限，不是发送成功的保证。想更小可改选 `上限 1 MB`，或切换到「体积优先」后重新导出。
 - 支持 Pillow 能解码的常见图片；如果某个已选表情返回的是不支持的格式或非图片，会作为单项失败记录，其他项继续。
 
 ## 登录凭据与本机文件
@@ -110,7 +121,7 @@ dy收藏表情_yyyyMMdd_HHmmss/
 
 **登录一直没成功**：确认是用dy App 扫码，而不是其他账号；可等待二维码刷新或重开程序。登录窗口最长等待约 20 分钟。
 
-**转换后文件超过上限**：看 `manifest.json` 中该文件的 `ready.note`，以及 `导出说明.txt`。通常是原动图很长或颜色复杂，已到最小尺寸和最少颜色仍无法达标；可改小上限重新导出。
+**转换后文件超过上限**：看 `manifest.json` 中该文件的 `ready.note`、`within_limit`，以及 `导出说明.txt`。默认「画质优先」不会为了达标而抽帧或额外降色，所以可能宁可超限也保留画质；如果更希望尽量不超过上限，可切换「体积优先」或在「自定义」中启用抽帧、降低颜色数，或改小上限后重新导出。
 
 **wx / QQ 添加表情后不动或体积不符合要求**：先确认发送的是 `发送用/` 里对应的 GIF/PNG 文件，而不是原图 WebP。不同版本客户端对大小、尺寸和帧数限制不同，可改选较小上限重新导出。
 
@@ -121,10 +132,14 @@ dy收藏表情_yyyyMMdd_HHmmss/
 - `main.py`：程序入口、DPI 设置、`--self-test` 自检入口。
 - `exporter/paths.py`：Windows / macOS 默认保存位置、数据位置、资源路径，以及用系统文件管理器打开文件夹。
 - `exporter/dy.py`：Playwright 启动系统 Chrome / Edge（按平台选择）、扫码登录等待、打开dy消息页、自动打开首个聊天并点击表情（笑脸）图标（失败时保留手动兜底）、自动切换到爱心收藏标签、自动滚动收集图片 URL。
-- `exporter/converter.py`：WebP / GIF 解码、GIF 编码、透明通道处理、体积自适应。
+- `exporter/converter.py`：WebP / GIF 解码、GIF 编码、透明通道处理、三种体积压缩策略。
+- `exporter/updater.py`：只读读取 GitHub 最新 Release 并比较版本，不下载、不安装更新。
 - `exporter/pipeline.py`：下载、预览缩略图、选择闸门（`SelectionGate`）、只转换已选、逐项记录、报告、ZIP 打包、取消清理。
 - `exporter/gui.py`：Tkinter 界面、后台线程、状态显示、表情缩略图勾选窗口。
-- `tests/test_mock_pipeline.py`：不联网的模拟流程测试（成功、单项失败、只转换选中子集、拒绝选择、取消清理、界面状态与勾选传值）。
+- `tests/test_mock_pipeline.py`：不联网的模拟流程测试（成功、单项失败、只转换选中子集、拒绝选择、取消清理、界面状态、勾选传值与压缩策略写入）。
+- `tests/test_compression_policies.py`：用合成噪点图验证画质优先只缩尺寸、体积优先可抽帧降色、自定义开关、静态 PNG 与策略归一化。
+- `tests/test_updater.py`：离线验证版本解析、更新判断、非法响应和网络失败处理。
+- `tests/test_updater_gui.py`：验证压缩设置保存，以及发现更新时的提示和“只打开 Release 页面、不自动安装”。
 - `tests/test_chat_ui_automation.py`：用模拟dy聊天界面的无头浏览器测试，验证自动打开首个聊天 → 点击笑脸 → 切换爱心标签，以及手动兜底和 JS 事件兜底；并确认发送按钮从未被点击。
 - `tests/test_platform.py`：Windows / macOS 的数据目录、浏览器优先级与打开文件夹行为测试。
 - `assets/app.ico`、`assets/app.icns`、`assets/app.png`：应用图标（`tools/make_icon.py` 生成）。
@@ -140,11 +155,11 @@ dy收藏表情_yyyyMMdd_HHmmss/
 ```powershell
 cd C:\path\to\dy-chat-emoji-exporter
 .\.venv\Scripts\python.exe -X utf8 main.py
-.\.venv\Scripts\python.exe -X utf8 -m unittest tests.test_platform tests.test_mock_pipeline tests.test_chat_ui_automation -v
+.\.venv\Scripts\python.exe -X utf8 -m unittest discover -s tests -v
 .\.venv\Scripts\python.exe -X utf8 main.py --self-test "$env:TEMP\dy_selftest.json"
 ```
 
-`--self-test` 会检查：脚本自绘的合成透明动图转 GIF、Tkinter 主窗口与勾选清单能否创建、打包后的 Playwright 能否启动本机无头 Chrome/Edge 并在模拟页面中自动打开首个聊天、点击笑脸图标、切换到爱心标签、收集 2 个表情。Windows 下打包单文件（需在项目根目录执行，`--add-data` 使用绝对路径）：
+`--self-test` 会检查：脚本自绘的合成透明动图分别按「画质优先」和「体积优先」转 GIF、Tkinter 主窗口与勾选清单能否创建、打包后的 Playwright 能否启动本机无头 Chrome/Edge 并在模拟页面中自动打开首个聊天、点击笑脸图标、切换到爱心标签、收集 2 个表情。Windows 下打包单文件（需在项目根目录执行，`--add-data` 使用绝对路径）：
 
 ```powershell
 $root = (Get-Location).Path
@@ -174,7 +189,8 @@ bash tools/build_macos.sh
 - 已对照dy当前聊天前端（IM 模块）确认：爱心收藏标签为 `Custom`，接口使用 `/aweme/v1/web/im/resource/list/aggregation/` 和 `scenes=CUSTOM_STICKER_PAGE`，图片位于 `.emojiEmojiItememojiItem` 卡片里，滚动容器为 `.componentsemojitabPanel`。
 - 已用无登录的实时浏览器探测访问dy公开页面与登录弹窗；无登录状态无法取得任何人的聊天表情列表。
 - 已用模拟聊天页面验证：聊天行按 `mousedown` 选择、`msg-input` 内笑脸图标点击、首个聊天自动打开、点击笑脸、自动切换爱心标签并滚动收集；离线单元测试覆盖选择子集、未选不导出、取消清理、GUI 勾选交接；对重新打包后的 exe 做内建自检（转换 + 窗口 + 打包后的 Playwright 浏览器）。
-- v1.3.0 在 Windows 上通过跨平台单元测试并重新打包、做 exe 内建自检；macOS arm64 / x64 产物由 GitHub Actions 在真实的 macOS runner 上构建并完成应用内自检，不要求 Mac 本机。两平台均为临时签名，未做 Apple 公证。
+- v1.4.0 在 Windows 上通过新增压缩策略 / 更新检查 / GUI 测试、重新打包并做 exe 内建自检；macOS arm64 / x64 产物由 GitHub Actions 在真实的 macOS runner 上构建并完成应用内自检，不要求 Mac 本机。两平台均为临时签名，未做 Apple 公证。
+- 更新检查仅请求 GitHub 公开 Release API 比较版本；头像、仓库或发布正文不会上传，也不会自动下载或安装任何文件。检查失败时静默忽略，不阻塞导出。提示中的“打开 GitHub Release 页面”由用户确认后才调用系统浏览器。
 - **真实账号扫码登录、真实聊天爱心收藏列表的线上导出无法在无人值守的构建环境中代你完成**。聊天列表、会话行、消息输入框和笑脸图标的 DOM 结构来自当前dy线上前端包（IM build 1.0.0.1367）；如果登录后页面改版、自动打开聊天或表情失败，请按界面提示手动点开任意聊天和笑脸图标、手动点爱心标签。若仍异常，把界面日志里的错误信息发来再修。
 
 ## 许可证

@@ -105,8 +105,32 @@ class MockPipelineTests(unittest.TestCase):
             self.assertIn("导出说明.txt", names)
         disk_manifest = json.loads((session / "manifest.json").read_text(encoding="utf-8"))
         self.assertEqual(disk_manifest["session_dir"], str(session))
+        self.assertEqual(manifest["compression"]["strategy"], "quality")
+        self.assertEqual(manifest["over_limit"], 0)
+        self.assertIn("压缩策略：画质优先", report)
         self.assertEqual(self.events[-1]["type"], "done")
         self.assertTrue(self.context.closed)
+
+    def test_worker_persists_selected_compression_strategy(self):
+        with ExitStack() as stack:
+            self._patches(stack)
+            config = ExportConfig(
+                output_dir=self.tmp / "out_size_policy",
+                data_dir=self.tmp / "data_size_policy",
+                max_bytes=1_048_576,
+                compression_strategy="size",
+            )
+            worker_main(config, self.events.append, threading.Event())
+        done = [e for e in self.events if e["type"] == "done"]
+        self.assertEqual(len(done), 1)
+        manifest = done[0]["manifest"]
+        self.assertEqual(manifest["compression"]["strategy"], "size")
+        self.assertTrue(manifest["compression"]["allow_drop_frames"])
+        session = Path(manifest["session_dir"])
+        report = (session / "导出说明.txt").read_text(encoding="utf-8-sig")
+        self.assertIn("压缩策略：体积优先", report)
+        disk_manifest = json.loads((session / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(disk_manifest["compression"]["strategy"], "size")
 
     def test_explicit_selection_only_converts_chosen(self):
         with ExitStack() as stack:
@@ -207,7 +231,7 @@ class GuiFlowTests(unittest.TestCase):
         self.addCleanup(lambda: setattr(gui, "worker_main", old))
         root = gui.tk.Tk()
         root.withdraw()
-        app = gui.ExporterApp(root, data_dir=tmp / "data")
+        app = gui.ExporterApp(root, data_dir=tmp / "data", auto_check_updates=False)
         app.output_var.set(str(tmp / "out"))
         app._start_export()
         deadline = time.time() + 5
@@ -273,7 +297,7 @@ class GuiFlowTests(unittest.TestCase):
         self.addCleanup(lambda: setattr(gui, "worker_main", old))
         root = gui.tk.Tk()
         root.withdraw()
-        app = gui.ExporterApp(root, data_dir=tmp / "data")
+        app = gui.ExporterApp(root, data_dir=tmp / "data", auto_check_updates=False)
         app.output_var.set(str(tmp / "out"))
         app._start_export()
         deadline = time.time() + 5

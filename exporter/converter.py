@@ -7,8 +7,9 @@ The exporter deliberately keeps a copy of the untouched original and creates:
 * animated  -> GIF (infinite loop, transparency kept, frame delays preserved)
 * static    -> PNG
 
-The encoder adapts output dimensions, frame rate and palette size so each file
-stays below ``max_bytes`` where possible.
+``max_bytes`` is a ceiling, never a quality target. Three policies are
+available: quality-first (only reduce dimensions when needed), size-first
+(also drop frames and reduce colours), or a custom combination.
 """
 
 from __future__ import annotations
@@ -27,6 +28,56 @@ DEFAULT_MAX_BYTES = 4_500_000
 DEFAULT_GIF_MAX_SIDE = 240
 MIN_GIF_SIDE = 96
 MAX_STORED_FRAMES = 500
+COMPRESSION_QUALITY = "quality"
+COMPRESSION_SIZE = "size"
+COMPRESSION_CUSTOM = "custom"
+COMPRESSION_LABELS = {
+    COMPRESSION_QUALITY: "画质优先",
+    COMPRESSION_SIZE: "体积优先",
+    COMPRESSION_CUSTOM: "自定义",
+}
+DEFAULT_COMPRESSION = COMPRESSION_QUALITY
+
+
+@dataclass(frozen=True)
+class CompressionPolicy:
+    """How hard the converter may work to fit the byte ceiling."""
+
+    strategy: str = DEFAULT_COMPRESSION
+    allow_resize: bool = True
+    allow_drop_frames: bool = False
+    allow_palette_reduce: bool = False
+
+    def __post_init__(self) -> None:
+        strategy = str(self.strategy or DEFAULT_COMPRESSION).strip().lower()
+        if strategy not in COMPRESSION_LABELS:
+            strategy = DEFAULT_COMPRESSION
+        object.__setattr__(self, "strategy", strategy)
+        if strategy == COMPRESSION_QUALITY:
+            object.__setattr__(self, "allow_resize", True)
+            object.__setattr__(self, "allow_drop_frames", False)
+            object.__setattr__(self, "allow_palette_reduce", False)
+        elif strategy == COMPRESSION_SIZE:
+            object.__setattr__(self, "allow_resize", True)
+            object.__setattr__(self, "allow_drop_frames", True)
+            object.__setattr__(self, "allow_palette_reduce", True)
+        else:
+            object.__setattr__(self, "allow_resize", bool(self.allow_resize))
+            object.__setattr__(self, "allow_drop_frames", bool(self.allow_drop_frames))
+            object.__setattr__(self, "allow_palette_reduce", bool(self.allow_palette_reduce))
+
+    @property
+    def label(self) -> str:
+        return COMPRESSION_LABELS.get(self.strategy, self.strategy)
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "strategy": self.strategy,
+            "label": self.label,
+            "allow_resize": self.allow_resize,
+            "allow_drop_frames": self.allow_drop_frames,
+            "allow_palette_reduce": self.allow_palette_reduce,
+        }
 
 
 class ConversionError(RuntimeError):
@@ -47,6 +98,9 @@ class ConversionResult:
     original_frames: int
     original_size_bytes: int
     note: str = ""
+    strategy: str = DEFAULT_COMPRESSION
+    colors: int = 256
+    within_limit: bool = True
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -276,8 +330,9 @@ def _encode_animated(
     src_size: tuple[int, int],
     src_format: str,
     src_bytes: int,
+    policy: CompressionPolicy,
 ) -> tuple[bytes, ConversionResult]:
-    """Adapt quality settings until the GIF fits the byte budget."""
+    """Fit the byte ceiling using the quality reductions allowed by ``policy``."""
     base_side = max(frames_base[0].size)
     side = base_side
     step = 1
@@ -290,7 +345,7 @@ def _encode_animated(
     if initial_step > 1:
         notes.append(f"原图帧多，按每 {initial_step} 帧取样")
 
-    while attempts < 16:
+    while attempts < 24:
         attempts += 1
         frames = [_resize_frame(f, side) for f in frames_base]
         durs = list(durations_base)
@@ -303,44 +358,46 @@ def _encode_animated(
         if len(blob) <= limit:
             break
 
-        # Not small enough: choose a less demanding configuration.
+        # Not small enough: choose the next reduction the policy allows.
         if step == 1:
-            if side > 140:
+            if policy.allow_resize and side > 140:
                 ratio = math.sqrt(limit / float(len(blob))) * 0.94
                 new_side = max(140, min(side - 8, int(side * ratio)))
                 if new_side < side:
                     side = new_side
                     continue
-            step = 2
-            notes.append("抽帧至约 1/2")
-            continue
+            if policy.allow_drop_frames:
+                step = 2
+                notes.append("抽帧至约 1/2")
+                continue
 
         if step < 4:
-            if side > MIN_GIF_SIDE:
+            if policy.allow_resize and side > MIN_GIF_SIDE:
                 ratio = math.sqrt(limit / float(len(blob))) * 0.94
                 new_side = max(MIN_GIF_SIDE, min(side - 8, int(side * ratio)))
                 if new_side < side:
                     side = new_side
                     continue
-            step = 4
-            notes.append("抽帧至约 1/4")
-            continue
+            if policy.allow_drop_frames:
+                step = 4
+                notes.append("抽帧至约 1/4")
+                continue
 
-        if colors > 96:
+        if policy.allow_palette_reduce and colors > 96:
             colors = 96
             notes.append("降低颜色数")
             continue
-        if side > 80:
+        if policy.allow_resize and side > 80:
             side = max(80, int(side * 0.85))
             continue
-        if step < 8:
+        if policy.allow_drop_frames and step < 8:
             step = 8
             notes.append("大幅抽帧")
             continue
-        if colors > 64:
+        if policy.allow_palette_reduce and colors > 64:
             colors = 64
             continue
-        if side > 64:
+        if policy.allow_resize and side > 64:
             side = 64
             continue
         break
@@ -359,7 +416,12 @@ def _encode_animated(
     if final_colors < 256:
         notes.append(f"颜色数 {final_colors}")
     if len(best_bytes) > limit:
-        notes.append("已尽力压缩但仍超过目标体积")
+        if policy.strategy == COMPRESSION_QUALITY:
+            notes.append("已缩到最低档仍超过上限；画质优先不抽帧、不降色")
+        elif policy.strategy == COMPRESSION_CUSTOM:
+            notes.append("已尽力压缩但仍超过上限")
+        else:
+            notes.append("已尽力压缩但仍超过上限")
 
     result = ConversionResult(
         kind="gif",
@@ -374,6 +436,9 @@ def _encode_animated(
         original_frames=source_frames,
         original_size_bytes=src_bytes,
         note="，".join(dict.fromkeys(n for n in notes if n)),
+        strategy=policy.strategy,
+        colors=final_colors,
+        within_limit=len(best_bytes) <= limit,
     )
     return best_bytes, result
 
@@ -384,6 +449,10 @@ def convert_bytes_to_files(
     *,
     max_bytes: int = DEFAULT_MAX_BYTES,
     gif_max_side: int = DEFAULT_GIF_MAX_SIDE,
+    compression_strategy: str = DEFAULT_COMPRESSION,
+    allow_resize: bool = True,
+    allow_drop_frames: bool = False,
+    allow_palette_reduce: bool = False,
 ) -> tuple[Path, ConversionResult]:
     """Convert raw original image bytes and write the send-ready file.
 
@@ -398,6 +467,12 @@ def convert_bytes_to_files(
     if max_bytes < 50_000:
         max_bytes = 50_000
     gif_max_side = max(64, int(gif_max_side))
+    policy = CompressionPolicy(
+        strategy=compression_strategy,
+        allow_resize=allow_resize,
+        allow_drop_frames=allow_drop_frames,
+        allow_palette_reduce=allow_palette_reduce,
+    )
 
     try:
         im = Image.open(BytesIO(data))
@@ -420,7 +495,8 @@ def convert_bytes_to_files(
         ) else frame.convert("RGB")
         png = encode_static_png(image)
         note = ""
-        while len(png) > max_bytes and max(image.size) > 96:
+        can_shrink_png = policy.strategy != COMPRESSION_CUSTOM or policy.allow_resize
+        while len(png) > max_bytes and max(image.size) > 96 and can_shrink_png:
             ratio = math.sqrt(max_bytes / float(len(png))) * 0.92
             new_side = max(96, int(max(image.size) * min(ratio, 0.9)))
             if new_side >= max(image.size):
@@ -429,7 +505,10 @@ def convert_bytes_to_files(
             png = encode_static_png(image)
             note = f"原 PNG 过大，缩小至 {max(image.size)}px"
         if len(png) > max_bytes:
-            note = (note + "；" if note else "") + "已尽力压缩但仍超过目标体积"
+            if policy.strategy == COMPRESSION_CUSTOM and not policy.allow_resize:
+                note = (note + "；" if note else "") + "超过上限；自定义模式未启用缩小画面"
+            else:
+                note = (note + "；" if note else "") + "已尽力压缩但仍超过上限"
         out = stem.with_suffix(".png")
         out.write_bytes(png)
         return out, ConversionResult(
@@ -445,11 +524,14 @@ def convert_bytes_to_files(
             original_frames=1,
             original_size_bytes=len(data),
             note=note,
+            strategy=policy.strategy,
+            colors=0,
+            within_limit=len(png) <= max_bytes,
         )
 
-    # Multi-frame image: decode at the working GIF size (never hold full-res
-    # animations in memory). Very long animations are subsampled at decode
-    # time to keep memory bounded; durations are merged so speed is preserved.
+    # Size-first decodes at a small working size. The other policies decode at
+    # the original size so untouched frames keep their original detail.
+    # Very long animations are subsampled at decode time to keep memory bounded.
     try:
         durations_all = _frame_durations(im, data, n_frames)
     except Exception:
@@ -461,7 +543,9 @@ def convert_bytes_to_files(
         for i in range(0, n_frames, step0):
             im.seek(i)
             frame = im.convert("RGBA")
-            frames_base.append(_resize_frame(frame, gif_max_side))
+            if policy.strategy == COMPRESSION_SIZE:
+                frame = _resize_frame(frame, gif_max_side)
+            frames_base.append(frame)
             durations_base.append(sum(durations_all[i : min(i + step0, n_frames)]))
     except Exception as exc:
         raise ConversionError(f"动图帧解码失败：{exc}") from exc
@@ -488,6 +572,7 @@ def convert_bytes_to_files(
         src_size=(src_w, src_h),
         src_format=fmt,
         src_bytes=len(data),
+        policy=policy,
     )
     out = stem.with_suffix(".gif")
     out.write_bytes(blob)
@@ -499,9 +584,15 @@ class ConversionCancelled(Exception):
 
 
 __all__ = [
+    "COMPRESSION_CUSTOM",
+    "COMPRESSION_LABELS",
+    "COMPRESSION_QUALITY",
+    "COMPRESSION_SIZE",
+    "CompressionPolicy",
     "ConversionCancelled",
     "ConversionError",
     "ConversionResult",
+    "DEFAULT_COMPRESSION",
     "DEFAULT_GIF_MAX_SIDE",
     "DEFAULT_MAX_BYTES",
     "convert_bytes_to_files",

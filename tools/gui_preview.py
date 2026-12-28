@@ -52,7 +52,7 @@ def main() -> None:
     out = Path(args.out).resolve()
     tmp = Path(tempfile.mkdtemp(prefix="emoji_gui_preview_"))
     root = tk.Tk()
-    app = ExporterApp(root, data_dir=tmp / "data")
+    app = ExporterApp(root, data_dir=tmp / "data", auto_check_updates=False)
     root.attributes("-topmost", True)
     root.update_idletasks()
     root.update()

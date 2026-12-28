@@ -38,7 +38,7 @@ def run_self_test(output_path: Path) -> int:
         # 1) Pillow + converter: synthetic 8-frame transparent WebP -> GIF
         from PIL import Image, ImageDraw
 
-        from exporter.converter import convert_bytes_to_files, sniff_format
+        from exporter.converter import COMPRESSION_QUALITY, COMPRESSION_SIZE, convert_bytes_to_files, sniff_format
 
         frames = []
         for i in range(8):
@@ -59,10 +59,19 @@ def run_self_test(output_path: Path) -> int:
         assert out.exists() and out.suffix == ".gif" and conv.kind == "gif"
         assert im.n_frames == 8 and out.stat().st_size <= 60_000
         assert conv.width <= 240 and conv.height <= 240
+        assert conv.strategy == COMPRESSION_QUALITY and conv.within_limit
         # Transparent GIF check: corners must still decode transparent.
         rgba = im.convert("RGBA")
         assert rgba.getpixel((0, 0))[3] == 0
-        result["checks"]["converter"] = f"ok: gif {conv.width}x{conv.height}, {conv.frames} frames, {conv.size_bytes} B"
+        size_out, size_conv = convert_bytes_to_files(
+            raw, Path(tmpdir) / "fixture_size", max_bytes=60_000,
+            compression_strategy=COMPRESSION_SIZE,
+        )
+        assert size_conv.strategy == COMPRESSION_SIZE and size_out.stat().st_size <= 60_000
+        result["checks"]["converter"] = (
+            f"ok: gif {conv.width}x{conv.height}, {conv.frames} frames, {conv.size_bytes} B; "
+            f"size-first {size_conv.width}x{size_conv.height}, {size_conv.frames} frames, {size_conv.size_bytes} B"
+        )
 
         # 2) Tkinter widget construction + selection checklist dialog.
         from tkinter import Tk
@@ -72,7 +81,7 @@ def run_self_test(output_path: Path) -> int:
 
         root = Tk()
         root.withdraw()
-        app = ExporterApp(root, data_dir=Path(tmpdir) / "data")
+        app = ExporterApp(root, data_dir=Path(tmpdir) / "data", auto_check_updates=False)
         root.update_idletasks()
         assert app.start_btn is not None and app.step_chips
         app.selection_gate = SelectionGate()
