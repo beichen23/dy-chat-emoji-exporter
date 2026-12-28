@@ -45,7 +45,7 @@ from .dy import (
 
 
 APP_NAME = "dy收藏表情导出工具"
-APP_VERSION = "1.4.0"
+APP_VERSION = "1.4.1"
 MANIFEST_NAME = "manifest.json"
 REPORT_NAME = "导出说明.txt"
 READY_DIR_NAME = "发送用"

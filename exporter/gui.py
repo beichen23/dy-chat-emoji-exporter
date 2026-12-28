@@ -831,10 +831,10 @@ class ExporterApp:
         ).pack(side="left")
         self._selection_confirm_btn = tk.Button(
             footer, text="导出所选", command=self._confirm_selection,
-            font=(self.ui_font, 10, "bold"), bg=COLORS["accent"], fg="white",
-            activebackground=COLORS["accent_hover"], activeforeground="white",
+            font=(self.ui_font, 10, "bold"), bg="#ffffff", fg=COLORS["text"],
+            activebackground="#f7f7f7", activeforeground=COLORS["text"],
             relief="flat", bd=0, padx=16, pady=9, cursor="hand2",
-            disabledforeground="#ffffff",
+            disabledforeground="#98a2b3",
         )
         self._selection_confirm_btn.pack(side="right")
         tk.Button(
@@ -889,12 +889,12 @@ class ExporterApp:
                 if n > 0:
                     self._selection_confirm_btn.configure(
                         state="normal", text=f"导出所选（{n} 个）",
-                        bg=COLORS["accent"], fg="white", cursor="hand2",
+                        bg="#ffffff", fg=COLORS["text"], cursor="hand2",
                     )
                 else:
                     self._selection_confirm_btn.configure(
                         state="disabled", text="请先勾选表情",
-                        bg="#e8ecf2", fg=COLORS["muted"], disabledforeground=COLORS["muted"],
+                        bg="#ffffff", fg=COLORS["muted"], disabledforeground=COLORS["muted"],
                         cursor="arrow",
                     )
             except Exception:

@@ -1,4 +1,4 @@
-# dy收藏表情导出工具 v1.4.0
+# dy收藏表情导出工具 v1.4.1
 
 一个 Windows / macOS 桌面小工具：用本程序打开的浏览器扫码登录dy，自动进入**消息 → 聊天 → 表情图标 → 爱心收藏**并收集表情，先弹出带缩略图的勾选清单，由你决定导出哪几个；只把勾选的表情转换成适合在wx / QQ 中作为自定义表情发送的 GIF 或 PNG，并可按画质优先、体积优先或自定义策略适配单文件体积上限。
 
@@ -10,6 +10,10 @@
 - **非官方自动化工具**：本程序用自动化浏览器点击dy页面，不是dy官方产品。dy的用户协议等平台规则限制自动化程序、插件或抓取行为；使用本工具**可能违反平台规则并带来账号被限制等风险**，请自行判断是否使用。平台规则以官方最新文本为准。
 - **不绕过限制**：本工具不绕过验证码、不收集密码、不上传 Cookie、不自动发送消息，也不会操作wx或QQ。请勿改造用于批量抓取、骚扰、绕过风控、商业转售或干扰平台运行。
 - **非法律意见**：本说明只是风险提示，不构成法律意见；若用于商业用途或大规模分发，请先咨询专业律师。
+
+## v1.4.1 改了什么
+
+- 修正缩略图勾选清单中「导出所选（N 个）」按钮的配色：文字改为深色、底色改为白色；按钮形状、位置和功能不变。未勾选时的禁用态同样是白底灰色提示文字。
 
 ## v1.4.0 改了什么
 
@@ -43,10 +47,10 @@
 
 ## 直接使用
 
-1. 从 [GitHub Releases v1.4.0](https://github.com/beichen23/dy-chat-emoji-exporter/releases/tag/v1.4.0) 下载对应压缩包：
-   - **Windows**：`dy_emoji_exporter_v1.4.0_windows_x64.zip`，解压后运行 `DyEmojiExporter.exe`。
-   - **macOS Apple Silicon**：`dy_emoji_exporter_v1.4.0_macos_arm64.zip`，解压后打开 `DyEmojiExporter.app`。
-   - **macOS Intel**：`dy_emoji_exporter_v1.4.0_macos_x64.zip`，解压后打开 `DyEmojiExporter.app`。
+1. 从 [GitHub Releases v1.4.1](https://github.com/beichen23/dy-chat-emoji-exporter/releases/tag/v1.4.1) 下载对应压缩包：
+   - **Windows**：`dy_emoji_exporter_v1.4.1_windows_x64.zip`，解压后运行 `DyEmojiExporter.exe`。
+   - **macOS Apple Silicon**：`dy_emoji_exporter_v1.4.1_macos_arm64.zip`，解压后打开 `DyEmojiExporter.app`。
+   - **macOS Intel**：`dy_emoji_exporter_v1.4.1_macos_x64.zip`，解压后打开 `DyEmojiExporter.app`。
    也可以按下方「源码与重新构建」在本机构建。
 2. 默认保存位置是 `图片\DyEmojiExporter`，可点「选择…」修改；单文件上限可选 1 / 2 / 4.5 / 8 MB，默认 `上限 8 MB（推荐）`，压缩策略默认「画质优先（推荐）」。
 3. 点「一键开始导出」。程序会打开一个专用的 Microsoft Edge / Google Chrome 浏览器窗口（Windows 优先 Edge，macOS 优先 Chrome）。
@@ -190,6 +194,7 @@ bash tools/build_macos.sh
 - 已用无登录的实时浏览器探测访问dy公开页面与登录弹窗；无登录状态无法取得任何人的聊天表情列表。
 - 已用模拟聊天页面验证：聊天行按 `mousedown` 选择、`msg-input` 内笑脸图标点击、首个聊天自动打开、点击笑脸、自动切换爱心标签并滚动收集；离线单元测试覆盖选择子集、未选不导出、取消清理、GUI 勾选交接；对重新打包后的 exe 做内建自检（转换 + 窗口 + 打包后的 Playwright 浏览器）。
 - v1.4.0 在 Windows 上通过新增压缩策略 / 更新检查 / GUI 测试、重新打包并做 exe 内建自检；macOS arm64 / x64 产物由 GitHub Actions 在真实的 macOS runner 上构建并完成应用内自检，不要求 Mac 本机。两平台均为临时签名，未做 Apple 公证。
+- v1.4.1 修正「导出所选」按钮文字和底色，并通过 34 项测试、Windows 自检与 macOS 双架构 CI 重新构建发布。
 - 更新检查仅请求 GitHub 公开 Release API 比较版本；头像、仓库或发布正文不会上传，也不会自动下载或安装任何文件。检查失败时静默忽略，不阻塞导出。提示中的“打开 GitHub Release 页面”由用户确认后才调用系统浏览器。
 - **真实账号扫码登录、真实聊天爱心收藏列表的线上导出无法在无人值守的构建环境中代你完成**。聊天列表、会话行、消息输入框和笑脸图标的 DOM 结构来自当前dy线上前端包（IM build 1.0.0.1367）；如果登录后页面改版、自动打开聊天或表情失败，请按界面提示手动点开任意聊天和笑脸图标、手动点爱心标签。若仍异常，把界面日志里的错误信息发来再修。
 

@@ -309,10 +309,14 @@ class GuiFlowTests(unittest.TestCase):
         self.assertEqual(len(app._selection_vars), 2)
         self.assertEqual(sum(v.get() for v in app._selection_vars), 0)
         self.assertEqual(str(app._selection_confirm_btn["state"]), "disabled")
+        self.assertEqual(app._selection_confirm_btn.cget("bg"), "#ffffff")
         app._selection_vars[1].set(True)
         app._update_selection_count()
         self.assertEqual(str(app._selection_confirm_btn["state"]), "normal")
         self.assertIn("1", app._selection_confirm_btn["text"])
+        self.assertEqual(app._selection_confirm_btn.cget("bg"), "#ffffff")
+        self.assertEqual(app._selection_confirm_btn.cget("fg"), gui.COLORS["text"])
+        self.assertEqual(app._selection_confirm_btn.cget("activeforeground"), gui.COLORS["text"])
         app._confirm_selection()
         deadline = time.time() + 5
         while app.running and time.time() < deadline:
