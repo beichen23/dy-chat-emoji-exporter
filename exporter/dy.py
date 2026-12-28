@@ -520,7 +520,17 @@ def _click_first_conversation(page: Any) -> bool:
         )
         return True
     except Exception:
-        pass
+        # Playwright may time out after its mousedown already reached the
+        # conversation row. The row opens the chat from mousedown, so check
+        # first and do not dispatch a second click to another conversation.
+        try:
+            state = page.evaluate(JS_CHAT_UI_STATE)
+            if isinstance(state, dict) and (
+                state.get("hasMessageInput") or state.get("panelOpen")
+            ):
+                return True
+        except Exception:
+            pass
     try:
         result = page.evaluate(JS_CLICK_FIRST_CHAT)
     except Exception:
@@ -536,7 +546,14 @@ def _click_chat_emoji_button(page: Any) -> bool:
         ).first.click(timeout=2500)
         return True
     except Exception:
-        pass
+        # A click can also time out after the page already handled it. Avoid
+        # toggling the smiley panel closed with a second dispatch.
+        try:
+            state = page.evaluate(JS_PANEL_STATE)
+            if isinstance(state, dict) and state.get("panel"):
+                return True
+        except Exception:
+            pass
     try:
         result = page.evaluate(JS_CLICK_EMOJI_BUTTON)
     except Exception:

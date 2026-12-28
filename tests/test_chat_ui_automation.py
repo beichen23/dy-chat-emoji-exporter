@@ -23,6 +23,8 @@ from exporter.dy import (
     JS_CLICK_FIRST_CHAT,
     JS_CLICK_HEART_TAB,
     JS_PANEL_STATE,
+    _click_chat_emoji_button,
+    _click_first_conversation,
     launch_headless_browser,
     wait_until_heart_favorites,
 )
@@ -204,6 +206,38 @@ class ChatUiAutomationTests(unittest.TestCase):
             self.assertEqual(page.evaluate("window.__sent"), 0)
         finally:
             page.close()
+
+    def test_timed_out_click_fallbacks_do_not_repeat_an_already_handled_click(self):
+        class Locator:
+            class First:
+                @staticmethod
+                def click(**kwargs):
+                    raise RuntimeError("click timed out after mousedown")
+
+            first = First()
+
+        class PartiallyTimedOutPage:
+            def __init__(self, state):
+                self.state = state
+                self.evaluated = []
+
+            def locator(self, selector):
+                return Locator()
+
+            def evaluate(self, script):
+                self.evaluated.append(script)
+                return self.state
+
+        chat_page = PartiallyTimedOutPage(
+            {"hasMessageInput": True, "panelOpen": False,
+             "conversationCount": 2, "hasEmojiButton": False}
+        )
+        self.assertTrue(_click_first_conversation(chat_page))
+        self.assertEqual(chat_page.evaluated, [JS_CHAT_UI_STATE])
+
+        emoji_page = PartiallyTimedOutPage({"panel": True})
+        self.assertTrue(_click_chat_emoji_button(emoji_page))
+        self.assertEqual(emoji_page.evaluated, [JS_PANEL_STATE])
 
 
 if __name__ == "__main__":
