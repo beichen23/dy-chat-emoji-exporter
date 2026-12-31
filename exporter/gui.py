@@ -63,6 +63,7 @@ LEGACY_SIZE_LABELS = {
     "约 8 MB（更清晰）": "上限 8 MB（推荐）",
 }
 DEFAULT_SIZE_LABEL = SIZE_OPTIONS[-1][0]
+SELECTION_PAGE_SIZE = 24
 
 # label, internal strategy key, short explanation for the settings row
 COMPRESSION_OPTIONS: list[tuple[str, str, str]] = [
@@ -104,7 +105,6 @@ class ExporterApp:
         self.cancel_event: threading.Event | None = None
         self.running = False
         self.last_session_dir: Path | None = None
-        self.last_zip_path: Path | None = None
         self._current_step = -1
         self._closing = False
         self._progress_total = 0
@@ -112,7 +112,22 @@ class ExporterApp:
         self._indeterminate = False
         self.selection_gate: SelectionGate | None = None
         self.selection_dialog: tk.Toplevel | None = None
-        self._selection_photos: list[tk.PhotoImage] = []
+        self._selection_items: list[dict[str, Any]] = []
+        self._selection_by_key: dict[str, dict[str, Any]] = {}
+        self._selection_checked: set[str] = set()
+        self._selection_page = 0
+        self._selection_photos: dict[str, tk.PhotoImage] = {}
+        self._selection_pic_labels: dict[str, tk.Label] = {}
+        self._selection_hint_labels: dict[str, tk.Label] = {}
+        self._selection_grid: tk.Frame | None = None
+        self._selection_canvas: tk.Canvas | None = None
+        self._selection_window_id: int | None = None
+        self._selection_search_var: tk.StringVar | None = None
+        self._selection_kind_var: tk.StringVar | None = None
+        self._selection_page_var: tk.StringVar | None = None
+        self._selection_loading_var: tk.StringVar | None = None
+        self._selection_prev_btn: tk.Button | None = None
+        self._selection_next_btn: tk.Button | None = None
         self._selection_vars: list[tk.BooleanVar] = []
         self._selection_keys: list[str] = []
         self._selection_cards: list[tk.Frame] = []
@@ -389,7 +404,7 @@ class ExporterApp:
             state="disabled", cursor="hand2", disabledforeground="#a7b0bf",
         )
         self.cancel_btn.pack(side="left", padx=(10, 0))
-        self.open_ready_btn = self._small_button(buttons, "打开本次发送用文件夹", self._open_ready)
+        self.open_ready_btn = self._small_button(buttons, "打开本次导出文件夹", self._open_ready)
         self.open_ready_btn.configure(state="disabled")
         self.open_ready_btn.pack(side="left", padx=(10, 0))
 
@@ -415,7 +430,7 @@ class ExporterApp:
         steps_wrap = tk.Frame(a_inner, bg=COLORS["card"])
         steps_wrap.pack(fill="x", pady=(10, 0))
         self.step_chips: list[tk.Label] = []
-        steps = ["1  扫码登录", "2  自动打开聊天表情", "3  选择表情", "4  转换格式", "5  打包完成"]
+        steps = ["1  扫码登录", "2  自动打开聊天表情", "3  选择表情", "4  转换格式", "5  生成结果页面"]
         for i, text in enumerate(steps):
             chip = tk.Label(
                 steps_wrap, text=text, font=(self.ui_font, 9, "bold"),
@@ -436,10 +451,11 @@ class ExporterApp:
             log_head, text="运行日志", bg=COLORS["card"], fg=COLORS["text"],
             font=(self.ui_font, 11, "bold"),
         ).pack(side="left")
+        self._small_button(log_head, "打开日志文件夹", self._open_logs).pack(side="right")
         tk.Label(
             log_head, text="只读取本账号聊天表情里的爱心收藏；不会发消息，也不操作其他程序。",
             bg=COLORS["card"], fg=COLORS["muted"], font=(self.ui_font, 9),
-        ).pack(side="right")
+        ).pack(side="right", padx=(0, 10))
         log_wrap = tk.Frame(log_card, bg=COLORS["log_bg"])
         log_wrap.pack(fill="both", expand=True, padx=20, pady=(9, 16))
         self.log_text = tk.Text(
@@ -544,10 +560,18 @@ class ExporterApp:
         except Exception as exc:
             messagebox.showerror("无法打开文件夹", f"{path}\n\n{exc}", parent=self.root)
 
+    def _open_logs(self) -> None:
+        path = self.data_dir / "logs"
+        try:
+            path.mkdir(parents=True, exist_ok=True)
+            open_in_file_manager(path)
+        except Exception as exc:
+            messagebox.showerror("无法打开日志文件夹", f"{path}\n\n{exc}", parent=self.root)
+
     def _open_ready(self) -> None:
         if not self.last_session_dir:
             return
-        path = self.last_session_dir / "发送用"
+        path = self.last_session_dir / "表情"
         target = path if path.exists() else self.last_session_dir
         try:
             open_in_file_manager(target)
@@ -685,12 +709,26 @@ class ExporterApp:
         """Show a scrollable thumbnail checklist. The worker stays blocked
         on its SelectionGate until the user confirms or cancels here."""
         self._close_selection_dialog()
-        items = [x for x in (message.get("items") or []) if isinstance(x, dict)]
+        raw_items = [x for x in (message.get("items") or []) if isinstance(x, dict)]
+        placeholder = str(message.get("placeholder_b64") or "")
+        items: list[dict[str, Any]] = []
+        for pos, raw in enumerate(raw_items, 1):
+            item = dict(raw)
+            item.setdefault("number", pos)
+            item.setdefault("animated_hint", False)
+            item["loading"] = bool(item.get("loading", False))
+            if item["loading"] and not item.get("preview_b64") and placeholder:
+                item["preview_b64"] = placeholder
+            items.append(item)
         total = len(items)
         if total == 0:
             if self.selection_gate is not None:
                 self.selection_gate.reject()
             return
+        self._selection_items = items
+        self._selection_by_key = {str(x.get("key") or ""): x for x in items}
+        self._selection_checked = set()
+        self._selection_page = 0
 
         dlg = tk.Toplevel(self.root)
         self.selection_dialog = dlg
@@ -730,15 +768,39 @@ class ExporterApp:
         body.pack(fill="both", expand=True, padx=18, pady=(12, 10))
         toolbar = tk.Frame(body, bg=COLORS["bg"])
         toolbar.pack(fill="x")
-        self._selection_all_btn = self._small_button(toolbar, "全选", self._selection_select_all)
+        self._selection_all_btn = self._small_button(toolbar, "全选本页", self._selection_select_all)
         self._selection_all_btn.pack(side="left")
         self._selection_clear_btn = self._small_button(toolbar, "清空选择", self._selection_clear_all)
         self._selection_clear_btn.pack(side="left", padx=(8, 0))
+        tk.Label(
+            toolbar, text="编号", bg=COLORS["bg"], fg=COLORS["muted"], font=(self.ui_font, 9),
+        ).pack(side="left", padx=(14, 0))
+        self._selection_search_var = tk.StringVar(value="")
+        search = tk.Entry(
+            toolbar, textvariable=self._selection_search_var, width=8,
+            font=(self.ui_font, 9), bg="#ffffff", fg=COLORS["text"],
+            relief="flat", highlightthickness=1, highlightbackground=COLORS["border"],
+            highlightcolor=COLORS["accent"],
+        )
+        search.pack(side="left", padx=(4, 0), ipady=2)
+        self._selection_search_var.trace_add("write", lambda *_a: self._on_selection_filter_changed())
+        self._selection_kind_var = tk.StringVar(value="全部")
+        kind_box = ttk.Combobox(
+            toolbar, textvariable=self._selection_kind_var, values=("全部", "动态表情", "图片表情"),
+            state="readonly", width=7, font=(self.ui_font, 9),
+        )
+        kind_box.pack(side="left", padx=(6, 0))
+        kind_box.bind("<<ComboboxSelected>>", lambda _e: self._on_selection_filter_changed())
         self._selection_count_var = tk.StringVar(value=f"已勾选 0 / {total} 个")
         tk.Label(
             toolbar, textvariable=self._selection_count_var,
             bg=COLORS["bg"], fg=COLORS["text"], font=(self.ui_font, 10, "bold"),
         ).pack(side="right")
+        self._selection_loading_var = tk.StringVar(value="正在加载缩略图…")
+        tk.Label(
+            toolbar, textvariable=self._selection_loading_var,
+            bg=COLORS["bg"], fg=COLORS["text"], font=(self.ui_font, 9),
+        ).pack(side="right", padx=(0, 12))
 
         wrap = tk.Frame(
             body, bg=COLORS["card"], highlightthickness=1,
@@ -768,63 +830,21 @@ class ExporterApp:
         dlg.bind("<Prior>", lambda _e: canvas.yview_scroll(-1, "pages"))
         dlg.bind("<Next>", lambda _e: canvas.yview_scroll(1, "pages"))
 
-        cols = 4
-        for col in range(cols):
-            inner.grid_columnconfigure(col, weight=1, uniform="selection")
-        self._selection_photos = []
-        self._selection_vars = []
-        self._selection_keys = []
-        self._selection_cards: list[tk.Frame] = []
-        for idx, rec in enumerate(items, 1):
-            key = str(rec.get("key") or "")
-            self._selection_keys.append(key)
-            var = tk.BooleanVar(value=False)
-            self._selection_vars.append(var)
-            card = tk.Frame(
-                inner, bg="#ffffff", highlightthickness=1,
-                highlightbackground=COLORS["border"], bd=0,
-            )
-            self._selection_cards.append(card)
-            card.grid(row=(idx - 1) // cols, column=(idx - 1) % cols, sticky="nsew", padx=7, pady=7)
-            photo: tk.PhotoImage | None = None
-            try:
-                b64 = str(rec.get("preview_b64") or "")
-                if b64:
-                    photo = tk.PhotoImage(data=b64)
-                    self._selection_photos.append(photo)
-            except Exception:
-                photo = None
-            check = tk.Checkbutton(
-                card, text=f"表情 {idx:04d}", variable=var,
-                command=self._update_selection_count,
-                font=(self.ui_font, 9, "bold"), bg="#ffffff", fg=COLORS["text"],
-                activebackground="#ffffff", activeforeground=COLORS["text"],
-                highlightthickness=0, bd=0, anchor="w", cursor="hand2",
-            )
-            check.pack(anchor="w", padx=7, pady=(5, 1))
-            if photo is not None:
-                pic = tk.Label(card, image=photo, bg="#f7f8fb", bd=0, cursor="hand2")
-                pic.pack(pady=(1, 4), padx=7)
-                pic.bind("<Button-1>", lambda _e, v=var: self._toggle_selection_var(v))
-            else:
-                pic = tk.Label(
-                    card, text="无法预览", bg="#f7f8fb", fg=COLORS["muted"],
-                    font=(self.ui_font, 9), width=13, height=4,
-                )
-                pic.pack(pady=(1, 4), padx=7)
-            hint_text = "动态表情" if rec.get("animated_hint") else "图片表情"
-            if rec.get("preview_error"):
-                hint_text = "预览失败 · 仍可勾选"
-                hint_color = COLORS["warn"]
-            else:
-                hint_color = COLORS["text"]
-            tk.Label(
-                card, text=hint_text, bg="#ffffff", fg=hint_color,
-                font=(self.ui_font, 8),
-            ).pack(anchor="center", pady=(0, 6))
+        self._selection_canvas = canvas
+        self._selection_grid = inner
+        self._render_selection_page(reset_scroll=True)
 
         footer = tk.Frame(body, bg=COLORS["bg"])
         footer.pack(fill="x")
+        self._selection_prev_btn = self._small_button(footer, "上一页", self._selection_prev_page)
+        self._selection_prev_btn.pack(side="left")
+        self._selection_page_var = tk.StringVar(value="第 1 / 1 页")
+        tk.Label(
+            footer, textvariable=self._selection_page_var,
+            bg=COLORS["bg"], fg=COLORS["text"], font=(self.ui_font, 9),
+        ).pack(side="left", padx=8)
+        self._selection_next_btn = self._small_button(footer, "下一页", self._selection_next_page)
+        self._selection_next_btn.pack(side="left")
         tk.Label(
             footer, text="提示：只读取爱心收藏标签，不会向聊天发送任何表情。",
             bg=COLORS["bg"], fg=COLORS["muted"], font=(self.ui_font, 9),
@@ -859,28 +879,237 @@ class ExporterApp:
 
     def _toggle_selection_var(self, var: tk.BooleanVar) -> None:
         var.set(not var.get())
+        try:
+            key = self._selection_keys[self._selection_vars.index(var)]
+        except (ValueError, IndexError):
+            self._update_selection_count()
+            return
+        self._on_selection_card_toggled(key, var)
+
+    def _on_selection_card_toggled(self, key: str, var: tk.BooleanVar) -> None:
+        if var.get():
+            self._selection_checked.add(key)
+        else:
+            self._selection_checked.discard(key)
         self._update_selection_count()
 
+    def _on_selection_filter_changed(self) -> None:
+        if self.selection_dialog is None:
+            return
+        self._selection_page = 0
+        self._render_selection_page(reset_scroll=True)
+
+    def _filtered_selection_items(self) -> list[dict[str, Any]]:
+        kind_label = self._selection_kind_var.get() if self._selection_kind_var is not None else "全部"
+        query = self._selection_search_var.get().strip().lower() if self._selection_search_var is not None else ""
+        digits = "".join(ch for ch in query if ch.isdigit())
+        result: list[dict[str, Any]] = []
+        for item in self._selection_items:
+            animated = bool(item.get("animated_hint"))
+            if kind_label == "动态表情" and not animated:
+                continue
+            if kind_label == "图片表情" and animated:
+                continue
+            if query:
+                key = str(item.get("key") or "").lower()
+                number = f"{int(item.get('number') or 0):04d}"
+                if digits:
+                    if digits not in number and digits not in key:
+                        continue
+                elif query not in key:
+                    continue
+            result.append(item)
+        return result
+
+    def _selection_hint_text(self, rec: dict[str, Any]) -> str:
+        if rec.get("loading"):
+            return "缩略图加载中…"
+        if rec.get("preview_error"):
+            return "预览失败 · 仍可勾选"
+        return "动态表情" if rec.get("animated_hint") else "图片表情"
+
+    def _render_selection_page(self, reset_scroll: bool = False) -> None:
+        grid = self._selection_grid
+        if grid is None:
+            return
+        for child in grid.winfo_children():
+            child.destroy()
+        filtered = self._filtered_selection_items()
+        pages = max(1, (len(filtered) + SELECTION_PAGE_SIZE - 1) // SELECTION_PAGE_SIZE)
+        self._selection_page = max(0, min(self._selection_page, pages - 1))
+        start = self._selection_page * SELECTION_PAGE_SIZE
+        page_items = filtered[start:start + SELECTION_PAGE_SIZE]
+        self._selection_photos = {}
+        self._selection_pic_labels = {}
+        self._selection_hint_labels = {}
+        self._selection_vars = []
+        self._selection_keys = []
+        self._selection_cards = []
+        for col in range(4):
+            grid.grid_columnconfigure(col, weight=1, uniform="selection")
+        if not page_items:
+            tk.Label(
+                grid, text="没有符合筛选条件的表情。请修改编号或切换类型。",
+                bg=COLORS["card"], fg=COLORS["text"], font=(self.ui_font, 10),
+                pady=40,
+            ).grid(row=0, column=0, columnspan=4)
+        for pos, rec in enumerate(page_items):
+            key = str(rec.get("key") or "")
+            number = int(rec.get("number") or 0)
+            self._selection_keys.append(key)
+            var = tk.BooleanVar(value=key in self._selection_checked)
+            self._selection_vars.append(var)
+            card = tk.Frame(
+                grid, bg="#ffffff", highlightthickness=1,
+                highlightbackground=COLORS["accent"] if var.get() else COLORS["border"], bd=0,
+            )
+            self._selection_cards.append(card)
+            card.grid(row=pos // 4, column=pos % 4, sticky="nsew", padx=7, pady=7)
+            check = tk.Checkbutton(
+                card, text=f"表情 {number:04d}", variable=var,
+                command=lambda k=key, v=var: self._on_selection_card_toggled(k, v),
+                font=(self.ui_font, 9, "bold"), bg="#ffffff", fg=COLORS["text"],
+                activebackground="#ffffff", activeforeground=COLORS["text"],
+                highlightthickness=0, bd=0, anchor="w", cursor="hand2",
+            )
+            check.pack(anchor="w", padx=7, pady=(5, 1))
+            photo: tk.PhotoImage | None = None
+            try:
+                b64 = str(rec.get("preview_b64") or "")
+                if b64:
+                    photo = tk.PhotoImage(data=b64)
+                    self._selection_photos[key] = photo
+            except Exception:
+                photo = None
+            if photo is not None:
+                pic = tk.Label(card, image=photo, bg="#f7f8fb", bd=0, cursor="hand2")
+                pic.pack(pady=(1, 4), padx=7)
+                pic.bind("<Button-1>", lambda _e, v=var: self._toggle_selection_var(v))
+            else:
+                pic = tk.Label(
+                    card, text="缩略图加载中…" if rec.get("loading") else "暂时无法预览",
+                    bg="#f7f8fb", fg=COLORS["text"], font=(self.ui_font, 8), width=13, height=4,
+                )
+                pic.pack(pady=(1, 4), padx=7)
+            self._selection_pic_labels[key] = pic
+            hint = tk.Label(
+                card, text=self._selection_hint_text(rec), bg="#ffffff", fg=COLORS["text"],
+                font=(self.ui_font, 8),
+            )
+            hint.pack(anchor="center", pady=(0, 6))
+            self._selection_hint_labels[key] = hint
+        if reset_scroll and self._selection_canvas is not None:
+            try:
+                self._selection_canvas.yview_moveto(0)
+            except Exception:
+                pass
+        self._update_selection_count()
+
+    def _refresh_selection_card(self, key: str) -> None:
+        rec = self._selection_by_key.get(key)
+        if rec is None:
+            return
+        hint = self._selection_hint_labels.get(key)
+        if hint is not None:
+            try:
+                hint.configure(text=self._selection_hint_text(rec))
+            except Exception:
+                pass
+        pic = self._selection_pic_labels.get(key)
+        if pic is None:
+            return
+        try:
+            b64 = str(rec.get("preview_b64") or "")
+            if b64:
+                photo = tk.PhotoImage(data=b64)
+                self._selection_photos[key] = photo
+                pic.configure(image=photo, text="", width="", height="")
+            else:
+                pic.configure(text="暂时无法预览", width=13, height=4)
+        except Exception:
+            try:
+                pic.configure(text="暂时无法预览", width=13, height=4)
+            except Exception:
+                pass
+
+    def _apply_preview_updates(self, message: dict[str, Any]) -> None:
+        for update in message.get("updates") or []:
+            if not isinstance(update, dict):
+                continue
+            key = str(update.get("key") or "")
+            rec = self._selection_by_key.get(key)
+            if rec is None:
+                continue
+            if update.get("preview_b64"):
+                rec["preview_b64"] = update.get("preview_b64")
+            rec["preview_error"] = update.get("preview_error")
+            rec["loading"] = bool(update.get("loading", False))
+            self._refresh_selection_card(key)
+
+    def _selection_previews_done(self, message: dict[str, Any]) -> None:
+        for rec in self._selection_items:
+            rec["loading"] = False
+        for key, hint in list(self._selection_hint_labels.items()):
+            rec = self._selection_by_key.get(key)
+            if rec is not None:
+                try:
+                    hint.configure(text=self._selection_hint_text(rec))
+                except Exception:
+                    pass
+        if self._selection_loading_var is not None:
+            failed = int(message.get("preview_failed") or 0)
+            self._selection_loading_var.set(
+                "缩略图加载完成" + (f"（{failed} 个预览失败，仍可勾选）" if failed else "")
+            )
+
     def _selection_select_all(self) -> None:
-        for var in self._selection_vars:
+        for key, var in zip(self._selection_keys, self._selection_vars):
             var.set(True)
+            self._selection_checked.add(key)
         self._update_selection_count()
 
     def _selection_clear_all(self) -> None:
+        self._selection_checked.clear()
         for var in self._selection_vars:
             var.set(False)
         self._update_selection_count()
 
+    def _selection_prev_page(self) -> None:
+        if self._selection_page > 0:
+            self._selection_page -= 1
+            self._render_selection_page(reset_scroll=True)
+
+    def _selection_next_page(self) -> None:
+        filtered = self._filtered_selection_items()
+        pages = max(1, (len(filtered) + SELECTION_PAGE_SIZE - 1) // SELECTION_PAGE_SIZE)
+        if self._selection_page + 1 < pages:
+            self._selection_page += 1
+            self._render_selection_page(reset_scroll=True)
+
     def _update_selection_count(self) -> None:
-        n = sum(1 for var in self._selection_vars if var.get())
-        total = len(self._selection_vars)
+        n = len(self._selection_checked)
+        total = len(self._selection_items)
         if self._selection_count_var is not None:
             self._selection_count_var.set(f"已勾选 {n} / {total} 个")
-        cards = getattr(self, "_selection_cards", [])
-        for var, card in zip(self._selection_vars, cards):
+        filtered = self._filtered_selection_items()
+        pages = max(1, (len(filtered) + SELECTION_PAGE_SIZE - 1) // SELECTION_PAGE_SIZE)
+        if self._selection_page_var is not None:
+            self._selection_page_var.set(
+                f"第 {self._selection_page + 1} / {pages} 页（筛选后 {len(filtered)} 个）"
+            )
+        for btn, enabled in (
+            (self._selection_prev_btn, self._selection_page > 0),
+            (self._selection_next_btn, self._selection_page + 1 < pages),
+        ):
+            if btn is not None:
+                try:
+                    btn.configure(state="normal" if enabled else "disabled")
+                except Exception:
+                    pass
+        for var, card, key in zip(self._selection_vars, self._selection_cards, self._selection_keys):
             try:
                 card.configure(
-                    highlightbackground=COLORS["accent"] if var.get() else COLORS["border"],
+                    highlightbackground=COLORS["accent"] if key in self._selection_checked else COLORS["border"],
                 )
             except Exception:
                 pass
@@ -904,7 +1133,11 @@ class ExporterApp:
         if self.selection_gate is None or not self.running:
             self._close_selection_dialog()
             return
-        keys = [key for key, var in zip(self._selection_keys, self._selection_vars) if var.get()]
+        keys = [
+            str(item.get("key") or "")
+            for item in self._selection_items
+            if str(item.get("key") or "") in self._selection_checked
+        ]
         if not keys:
             return
         gate = self.selection_gate
@@ -937,7 +1170,21 @@ class ExporterApp:
                 dlg.destroy()
             except Exception:
                 pass
-        self._selection_photos = []
+        self._selection_items = []
+        self._selection_by_key = {}
+        self._selection_checked = set()
+        self._selection_photos = {}
+        self._selection_pic_labels = {}
+        self._selection_hint_labels = {}
+        self._selection_grid = None
+        self._selection_canvas = None
+        self._selection_window_id = None
+        self._selection_search_var = None
+        self._selection_kind_var = None
+        self._selection_page_var = None
+        self._selection_loading_var = None
+        self._selection_prev_btn = None
+        self._selection_next_btn = None
         self._selection_vars = []
         self._selection_keys = []
         self._selection_cards = []
@@ -945,14 +1192,6 @@ class ExporterApp:
         self._selection_confirm_btn = None
         self._selection_clear_btn = None
         self._selection_all_btn = None
-        self._selection_photos = []
-        self._selection_vars = []
-        self._selection_keys = []
-        self._selection_cards = []
-        self._selection_count_var = None
-        self._selection_confirm_btn = None
-        self._selection_all_btn = None
-        self._selection_clear_btn = None
 
     # ------------------------------------------------------------ user actions
     def _start_export(self) -> None:
@@ -965,7 +1204,6 @@ class ExporterApp:
         self.running = True
         self._closing = False
         self.last_session_dir = None
-        self.last_zip_path = None
         self.open_ready_btn.configure(state="disabled")
         self.log_text.configure(state="normal")
         self.log_text.delete("1.0", "end")
@@ -1097,13 +1335,24 @@ class ExporterApp:
             self._progress_current = current
             if total > 0:
                 self._progress_determinate(current, total)
-                self.status_var.set(f"正在生成勾选清单的缩略图  {current} / {total}")
+                self.status_var.set(f"已读取 {total} 个表情：正在加载缩略图  {current} / {total}")
+                if self._selection_loading_var is not None:
+                    self._selection_loading_var.set(f"缩略图加载中 {current}/{total}…")
             self.detail_var.set(str(message.get("text") or ""))
+        elif mtype == "preview_updates":
+            self._apply_preview_updates(message)
+        elif mtype == "previews_done":
+            self._selection_previews_done(message)
         elif mtype == "selection_request":
             self._open_selection_dialog(message)
         elif mtype == "session":
-            path = Path(str(message.get("dir") or ""))
-            self.last_session_dir = path
+            raw_dir = str(message.get("dir") or "")
+            self.last_session_dir = Path(raw_dir) if raw_dir else None
+            if not raw_dir:
+                try:
+                    self.open_ready_btn.configure(state="disabled")
+                except Exception:
+                    pass
         elif mtype == "progress":
             total = int(message.get("total") or 0)
             current = int(message.get("current") or 0)
@@ -1148,22 +1397,20 @@ class ExporterApp:
             + (f"，{over_limit} 个仍超过上限" if over_limit else "")
             + (f"（爱心收藏共 {found} 个）" if selected != found else "")
         )
-        zip_path = manifest.get("zip")
-        self.last_zip_path = Path(zip_path) if zip_path else None
         self.last_session_dir = Path(manifest.get("session_dir") or "") if manifest.get("session_dir") else self.last_session_dir
         if self.last_session_dir and str(self.last_session_dir) != "." and self.last_session_dir.exists():
             self.open_ready_btn.configure(state="normal")
-            if zip_path:
-                self.detail_var.set(f"已生成发送用文件，并打包为：{Path(str(zip_path)).name}（位置：{self.last_session_dir.parent}）")
-            else:
-                self.detail_var.set(f"已生成发送用文件；ZIP 打包失败，文件仍保存在：{self.last_session_dir}")
-            self._append_log("导出完成。可点击“打开本次发送用文件夹”查看 GIF/PNG。", "ok")
+            self.detail_var.set(
+                f"已导出到：{self.last_session_dir}（表情在“表情”文件夹；"
+                "同时生成了导出结果.html 和 导出说明.txt）"
+            )
+            self._append_log("导出完成。可点击“打开本次导出文件夹”，双击“导出结果.html”查看结果页。", "ok")
         else:
             self.detail_var.set("导出完成。")
         if over_limit:
             self._append_log(
                 f"注意：有 {over_limit} 个文件在当前压缩策略允许的范围内处理后仍超过上限；"
-                "没有为了凑上限继续强行降低画质，详见导出说明和 manifest.json。",
+                "没有为了凑上限继续强行降低画质，详见导出结果页。",
                 "warn",
             )
         warnings = manifest.get("warnings") or []

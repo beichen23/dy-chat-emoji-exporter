@@ -3,14 +3,12 @@
 from __future__ import annotations
 
 from contextlib import ExitStack
-import json
 from pathlib import Path
 import shutil
 import tempfile
 import threading
 import time
 import unittest
-import zipfile
 from unittest.mock import patch
 
 from exporter.dy import CollectionResult, StickerItem
@@ -38,11 +36,14 @@ class DummyContext:
 
 
 class DummyPage:
+    def __init__(self):
+        self.closed = False
+
     def bring_to_front(self):
         pass
 
     def is_closed(self):
-        return False
+        return self.closed
 
 
 class MockPipelineTests(unittest.TestCase):
@@ -91,20 +92,19 @@ class MockPipelineTests(unittest.TestCase):
         self.assertEqual(manifest["failed"], 1)
         session = Path(manifest["session_dir"])
         self.assertTrue(session.is_dir())
-        self.assertTrue((session / "发送用" / "表情_0001.gif").exists())
-        self.assertTrue((session / "原图备份" / "表情_0001.webp").exists())
+        self.assertTrue((session / "表情" / "表情_0001.gif").exists())
+        self.assertTrue((session / "导出结果.html").exists())
+        self.assertFalse((session / "原图备份").exists())
+        self.assertFalse((session / "manifest.json").exists())
+        self.assertFalse((session / "发送用").exists())
+        self.assertNotIn("zip", manifest)
         report = (session / "导出说明.txt").read_text(encoding="utf-8-sig")
         self.assertIn("模拟第二条下载失败", report)
         self.assertIn("失败明细", report)
-        zip_path = Path(manifest["zip"])
-        self.assertTrue(zip_path.exists())
-        with zipfile.ZipFile(zip_path) as z:
-            names = set(z.namelist())
-            self.assertIn("发送用/表情_0001.gif", names)
-            self.assertIn("原图备份/表情_0001.webp", names)
-            self.assertIn("导出说明.txt", names)
-        disk_manifest = json.loads((session / "manifest.json").read_text(encoding="utf-8"))
-        self.assertEqual(disk_manifest["session_dir"], str(session))
+        html = (session / "导出结果.html").read_text(encoding="utf-8")
+        self.assertIn("导出结果", html)
+        self.assertIn("模拟第二条下载失败", html)
+        self.assertEqual({p.name for p in session.iterdir()}, {"导出说明.txt", "导出结果.html", "表情"})
         self.assertEqual(manifest["compression"]["strategy"], "quality")
         self.assertEqual(manifest["over_limit"], 0)
         self.assertIn("压缩策略：画质优先", report)
@@ -129,8 +129,6 @@ class MockPipelineTests(unittest.TestCase):
         session = Path(manifest["session_dir"])
         report = (session / "导出说明.txt").read_text(encoding="utf-8-sig")
         self.assertIn("压缩策略：体积优先", report)
-        disk_manifest = json.loads((session / "manifest.json").read_text(encoding="utf-8"))
-        self.assertEqual(disk_manifest["compression"]["strategy"], "size")
 
     def test_explicit_selection_only_converts_chosen(self):
         with ExitStack() as stack:
@@ -142,7 +140,10 @@ class MockPipelineTests(unittest.TestCase):
         request = [e for e in self.events if e["type"] == "selection_request"]
         self.assertEqual(len(request), 1)
         self.assertEqual(len(request[0]["items"]), 2)
-        self.assertTrue(all(x["preview_b64"] for x in request[0]["items"]))
+        self.assertTrue(request[0]["preview_loading"])
+        self.assertTrue(request[0]["placeholder_b64"])
+        self.assertTrue(all(x["preview_b64"] is None and x["loading"] for x in request[0]["items"]))
+        self.assertFalse([e for e in self.events if e["type"] == "preview_updates"])
         done = [e for e in self.events if e["type"] == "done"]
         self.assertEqual(len(done), 1)
         manifest = done[0]["manifest"]
@@ -154,9 +155,9 @@ class MockPipelineTests(unittest.TestCase):
         self.assertEqual(len(manifest["items"]), 1)
         self.assertEqual(manifest["items"][0]["source"]["key"], "mockanimation00001")
         session = Path(manifest["session_dir"])
-        self.assertTrue((session / "发送用" / "表情_0001.gif").exists())
-        self.assertFalse((session / "发送用" / "表情_0002.gif").exists())
-        self.assertFalse((session / "原图备份" / "表情_0002.webp").exists())
+        self.assertTrue((session / "表情" / "表情_0001.gif").exists())
+        self.assertFalse((session / "表情" / "表情_0002.gif").exists())
+        self.assertFalse((session / "原图备份").exists())
         report = (session / "导出说明.txt").read_text(encoding="utf-8-sig")
         self.assertIn("你选择导出：1 个", report)
         self.assertIn("未选择：1 个", report)
@@ -195,12 +196,101 @@ class MockPipelineTests(unittest.TestCase):
         self.assertIn("cancelled", types)
         self.assertNotIn("done", types)
         session_events = [e for e in events if e.get("type") == "session"]
-        self.assertEqual(len(session_events), 1)
+        self.assertEqual(len(session_events), 2)
         self.assertFalse(Path(session_events[0]["dir"]).exists())
+        self.assertEqual(session_events[-1]["dir"], "")
         out = self.tmp / "out_cancel"
         if out.exists():
             self.assertEqual([p for p in out.iterdir() if p.name != ".unused"], [])
         self.assertTrue(self.context.closed)
+
+    def test_all_failed_removes_empty_session_and_explains_why(self):
+        self.items = [self.items[1]]
+        with ExitStack() as stack:
+            self._patches(stack, fail_second=True)
+            config = ExportConfig(output_dir=self.tmp / "out_all_fail", data_dir=self.tmp / "data3")
+            worker_main(config, self.events.append, threading.Event())
+        self.assertNotIn("done", [e["type"] for e in self.events])
+        errors = [e for e in self.events if e["type"] == "error"]
+        self.assertEqual(len(errors), 1)
+        text = errors[0]["text"]
+        self.assertIn("没有成功导出任何表情", text)
+        self.assertIn("未保留空导出文件夹", text)
+        self.assertIn("模拟第二条下载失败", text)
+        self.assertEqual([e for e in self.events if e["type"] == "session"][-1]["dir"], "")
+        out = self.tmp / "out_all_fail"
+        if out.exists():
+            self.assertEqual(list(out.iterdir()), [])
+        self.assertTrue(self.context.closed)
+
+    def test_previews_load_in_batches_and_browsers_closed_error_is_specific(self):
+        self.items = [
+            StickerItem(
+                key=f"mockanimation{i:05d}",
+                url=f"https://p3.douyinpic.com/im-emoticon/mock{i}~tplv.webp",
+                order=i,
+                animated_hint=i % 2 == 0,
+            )
+            for i in range(1, 11)
+        ]
+        with ExitStack() as stack:
+            self._patches(stack)
+            gate = SelectionGate()
+            cancel = threading.Event()
+            worker = threading.Thread(
+                target=worker_main,
+                args=(
+                    ExportConfig(output_dir=self.tmp / "out_preview", data_dir=self.tmp / "data4"),
+                    self.events.append,
+                    cancel,
+                    gate,
+                ),
+            )
+            worker.start()
+            deadline = time.time() + 10
+            while time.time() < deadline and not any(e["type"] == "previews_done" for e in self.events):
+                time.sleep(0.01)
+            try:
+                self.assertTrue(any(e["type"] == "previews_done" for e in self.events))
+                updates = [e for e in self.events if e["type"] == "preview_updates"]
+                self.assertEqual([len(e["updates"]) for e in updates], [4, 4, 2])
+                self.assertEqual(sum(len(e["updates"]) for e in updates), 10)
+                self.assertTrue(all(u["preview_b64"] for e in updates for u in e["updates"]))
+                gate.choose(["mockanimation00001", "mockanimation00010"])
+                worker.join(10)
+                self.assertFalse(worker.is_alive())
+            finally:
+                if worker.is_alive():
+                    gate.reject()
+                    worker.join(5)
+        done = [e for e in self.events if e["type"] == "done"]
+        self.assertEqual(len(done), 1)
+        self.assertEqual(done[0]["manifest"]["selected"], 2)
+        self.assertEqual(done[0]["manifest"]["succeeded"], 2)
+        types = [e["type"] for e in self.events]
+        self.assertLess(types.index("selection_request"), types.index("preview_updates"))
+        self.assertLess(types.index("preview_updates"), types.index("previews_done"))
+
+    def test_browser_closed_uses_actionable_message_for_remaining_items(self):
+        with ExitStack() as stack:
+            self._patches(stack)
+
+            def download(context, page, url):
+                page.closed = True
+                return self.data, 200
+
+            stack.enter_context(patch("exporter.pipeline._download_bytes", side_effect=download))
+            config = ExportConfig(output_dir=self.tmp / "out_closed", data_dir=self.tmp / "data5")
+            worker_main(config, self.events.append, threading.Event())
+        done = [e for e in self.events if e["type"] == "done"]
+        self.assertEqual(len(done), 1)
+        manifest = done[0]["manifest"]
+        self.assertEqual(manifest["succeeded"], 1)
+        self.assertEqual(manifest["failed"], 1)
+        self.assertIn("浏览器窗口已被关闭，无法继续下载。", manifest["items"][1]["error"])
+        joined = "\n".join(str(e.get("text") or "") for e in self.events if e["type"] == "log")
+        self.assertIn("浏览器窗口已被关闭，无法继续下载。", joined)
+        self.assertEqual(joined.count("浏览器窗口已被关闭，无法继续下载。"), 1)
 
 
 class GuiFlowTests(unittest.TestCase):
@@ -211,13 +301,12 @@ class GuiFlowTests(unittest.TestCase):
         self.addCleanup(lambda: shutil.rmtree(tmp, ignore_errors=True))
         session = tmp / "out" / "dy收藏表情_20260101_010101"
         session.mkdir(parents=True)
-        (session / "发送用").mkdir()
-        (session / "发送用" / "表情_0001.gif").write_bytes(b"GIF89a")
-        zip_path = session.with_name(session.name + ".zip")
-        zip_path.write_bytes(b"zip")
+        (session / "表情").mkdir()
+        (session / "表情" / "表情_0001.gif").write_bytes(b"GIF89a")
+        (session / "导出结果.html").write_text("<h1>导出结果</h1>", encoding="utf-8")
         manifest = {
             "found": 1, "selected": 1, "not_selected": 0, "succeeded": 1, "failed": 0,
-            "session_dir": str(session), "zip": str(zip_path), "warnings": [],
+            "session_dir": str(session), "warnings": [],
         }
 
         def fake_worker(config, emit, cancel_event, selection_gate=None):
@@ -247,7 +336,8 @@ class GuiFlowTests(unittest.TestCase):
         self.assertIn("导出完成", app.status_var.get())
         self.assertEqual(str(app.start_btn["state"]), "normal")
         self.assertEqual(str(app.open_ready_btn["state"]), "normal")
-        self.assertEqual(str(app.last_zip_path), str(zip_path))
+        self.assertEqual(str(app.last_session_dir), str(session))
+        self.assertIn("导出结果.html", app.detail_var.get())
         self.assertEqual(app._current_step, 5)
         log = app.log_text.get("1.0", "end")
         self.assertIn("导出完成", log)
@@ -260,20 +350,30 @@ class GuiFlowTests(unittest.TestCase):
         tmp = Path(tempfile.mkdtemp(prefix="emoji_gui_selection_"))
         self.addCleanup(lambda: shutil.rmtree(tmp, ignore_errors=True))
         chosen_seen: list[set[str]] = []
-        preview = _placeholder_preview_b64()
+        placeholder = _placeholder_preview_b64()
 
         def fake_worker(config, emit, cancel_event, selection_gate=None):
             self.assertIsNotNone(selection_gate)
             emit({"type": "phase", "phase": "select", "text": "正在生成预览..."})
-            emit({"type": "preview_progress", "current": 2, "total": 2, "text": "生成预览 2/2…"})
             emit({
                 "type": "selection_request",
                 "total": 2,
+                "preview_loading": True,
+                "placeholder_b64": placeholder,
                 "items": [
-                    {"key": "key_one", "preview_b64": preview, "animated_hint": False},
-                    {"key": "key_two", "preview_b64": preview, "animated_hint": True},
+                    {"key": "key_one", "number": 1, "preview_b64": None, "loading": True, "animated_hint": False},
+                    {"key": "key_two", "number": 2, "preview_b64": None, "loading": True, "animated_hint": True},
                 ],
             })
+            emit({"type": "preview_progress", "current": 2, "total": 2, "text": "生成预览 2/2…"})
+            emit({
+                "type": "preview_updates", "current": 2, "total": 2, "preview_failed": 0,
+                "updates": [
+                    {"key": "key_one", "preview_b64": placeholder, "preview_error": None, "loading": False},
+                    {"key": "key_two", "preview_b64": placeholder, "preview_error": None, "loading": False},
+                ],
+            })
+            emit({"type": "previews_done", "total": 2, "preview_failed": 0})
             chosen = selection_gate.wait(cancel_event)
             chosen_seen.append(set(chosen or set()))
             if chosen is None:
@@ -288,7 +388,7 @@ class GuiFlowTests(unittest.TestCase):
                 "manifest": {
                     "found": 2, "selected": len(chosen), "not_selected": 2 - len(chosen),
                     "succeeded": len(chosen), "failed": 0,
-                    "session_dir": str(session), "zip": None, "warnings": [],
+                    "session_dir": str(session), "warnings": [],
                 },
             })
 
@@ -306,12 +406,19 @@ class GuiFlowTests(unittest.TestCase):
             root.update_idletasks()
             time.sleep(0.01)
         self.assertIsNotNone(app.selection_dialog)
+        while app._selection_items and app._selection_items[0].get("loading") and time.time() < deadline:
+            app._poll_queue()
+            root.update_idletasks()
+            time.sleep(0.01)
+        self.assertIn("加载完成", app._selection_loading_var.get())
         self.assertEqual(len(app._selection_vars), 2)
         self.assertEqual(sum(v.get() for v in app._selection_vars), 0)
         self.assertEqual(str(app._selection_confirm_btn["state"]), "disabled")
         self.assertEqual(app._selection_confirm_btn.cget("bg"), "#ffffff")
-        app._selection_vars[1].set(True)
-        app._update_selection_count()
+        self.assertEqual(app._selection_hint_labels["key_two"].cget("text"), "动态表情")
+        self.assertEqual(app._selection_hint_labels["key_one"].cget("text"), "图片表情")
+        self.assertEqual(app._selection_confirm_btn.cget("fg"), gui.COLORS["muted"])
+        app._toggle_selection_var(app._selection_vars[1])
         self.assertEqual(str(app._selection_confirm_btn["state"]), "normal")
         self.assertIn("1", app._selection_confirm_btn["text"])
         self.assertEqual(app._selection_confirm_btn.cget("bg"), "#ffffff")
@@ -330,6 +437,87 @@ class GuiFlowTests(unittest.TestCase):
         self.assertIn("导出完成", app.status_var.get())
         self.assertIn("已选 1 个", app.status_var.get())
         self.assertIsNone(app.selection_dialog)
+        root.destroy()
+
+    def test_gui_selection_pages_search_filter_and_progressive_previews(self):
+        import exporter.gui as gui
+        from exporter.pipeline import _placeholder_preview_b64
+
+        tmp = Path(tempfile.mkdtemp(prefix="emoji_gui_pages_"))
+        self.addCleanup(lambda: shutil.rmtree(tmp, ignore_errors=True))
+        placeholder = _placeholder_preview_b64()
+        root = gui.tk.Tk()
+        root.withdraw()
+        app = gui.ExporterApp(root, data_dir=tmp / "data", auto_check_updates=False)
+        app.selection_gate = SelectionGate()
+        items = [
+            {
+                "key": f"k{i:02d}",
+                "number": i,
+                "preview_b64": None,
+                "loading": True,
+                "animated_hint": i % 3 == 0,
+            }
+            for i in range(1, 31)
+        ]
+        app._open_selection_dialog({
+            "items": items,
+            "total": len(items),
+            "placeholder_b64": placeholder,
+            "preview_loading": True,
+        })
+        root.update_idletasks()
+        self.assertEqual(len(app._selection_vars), 24)
+        self.assertIn("第 1 / 2 页", app._selection_page_var.get())
+        self.assertEqual(str(app._selection_prev_btn["state"]), "disabled")
+        self.assertEqual(str(app._selection_next_btn["state"]), "normal")
+
+        app._selection_select_all()
+        self.assertEqual(len(app._selection_checked), 24)
+        self.assertIn("已勾选 24 / 30 个", app._selection_count_var.get())
+        app._selection_next_page()
+        self.assertEqual(len(app._selection_vars), 6)
+        self.assertEqual(app._selection_keys, [f"k{i:02d}" for i in range(25, 31)])
+        self.assertEqual(str(app._selection_next_btn["state"]), "disabled")
+        self.assertEqual(str(app._selection_prev_btn["state"]), "normal")
+
+        # Preview completion refreshes only visible cards and keeps checks.
+        app._apply_preview_updates({
+            "updates": [{
+                "key": "k30", "preview_b64": placeholder,
+                "preview_error": None, "loading": False,
+            }],
+        })
+        self.assertEqual(app._selection_hint_labels["k30"].cget("text"), "动态表情")
+        self.assertFalse(app._selection_by_key["k30"]["loading"])
+        app._selection_previews_done({"preview_failed": 0})
+        self.assertIn("加载完成", app._selection_loading_var.get())
+        app._toggle_selection_var(app._selection_vars[5])
+        self.assertEqual(len(app._selection_checked), 25)
+        self.assertIn("25", app._selection_confirm_btn["text"])
+        self.assertIn("25 / 30", app._selection_count_var.get())
+
+        app._selection_kind_var.set("动态表情")
+        app._on_selection_filter_changed()
+        self.assertEqual(len(app._selection_vars), 10)
+        animated_vars = dict(zip(app._selection_keys, (x.get() for x in app._selection_vars)))
+        self.assertFalse(animated_vars["k27"])
+        self.assertTrue(animated_vars["k30"])
+        self.assertEqual(sum(animated_vars.values()), 9)
+        app._selection_kind_var.set("全部")
+        app._selection_search_var.set("0030")
+        self.assertEqual(app._selection_keys, ["k30"])
+        self.assertTrue(app._selection_vars[0].get())
+        self.assertIn("筛选后 1 个", app._selection_page_var.get())
+        app._selection_search_var.set("")
+        self.assertEqual(len(app._selection_vars), 24)
+        self.assertEqual(app._selection_page, 0)
+        self.assertIn("25 / 30", app._selection_count_var.get())
+        app._selection_clear_all()
+        self.assertEqual(len(app._selection_checked), 0)
+        self.assertEqual(str(app._selection_confirm_btn["state"]), "disabled")
+        app._close_selection_dialog()
+        self.assertEqual(app._selection_vars, [])
         root.destroy()
 
 

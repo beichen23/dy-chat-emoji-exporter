@@ -31,15 +31,16 @@ def _grab_window(win: tk.Misc, out: Path) -> None:
 def _sample_selection_items() -> list[dict]:
     items = []
     fixture_dir = ROOT / "tests" / "fixtures"
-    for idx, name in enumerate(
-        ["dy表情_01.webp", "dy表情_02.webp", "dy表情_03.png", "dy表情_04.webp"], 1
-    ):
-        data = (fixture_dir / name).read_bytes()
+    fixture_names = ["dy表情_01.webp", "dy表情_02.webp", "dy表情_03.png", "dy表情_04.webp"]
+    previews = [_make_preview_b64((fixture_dir / name).read_bytes()) for name in fixture_names]
+    for idx in range(1, 31):
         items.append({
             "key": f"preview_fixture_{idx}",
-            "preview_b64": _make_preview_b64(data),
+            "number": idx,
+            "preview_b64": previews[(idx - 1) % len(previews)],
             "animated_hint": idx in (1, 2, 4),
             "preview_error": None,
+            "loading": False,
         })
     return items
 
@@ -70,7 +71,11 @@ def main() -> None:
             ]:
                 app._handle_message(msg)
             app._open_selection_dialog({
-                "type": "selection_request", "items": _sample_selection_items(),
+                "type": "selection_request", "placeholder_b64": _make_preview_b64(
+                    (ROOT / "tests" / "fixtures" / "dy表情_01.webp").read_bytes()
+                ),
+                "preview_loading": False, "total": 30,
+                "items": _sample_selection_items(),
             })
             dlg = app.selection_dialog
             if dlg is not None:
@@ -78,9 +83,8 @@ def main() -> None:
 
         def mark_some_and_capture() -> None:
             if len(app._selection_vars) >= 3:
-                app._selection_vars[0].set(True)
-                app._selection_vars[2].set(True)
-                app._update_selection_count()
+                app._toggle_selection_var(app._selection_vars[0])
+                app._toggle_selection_var(app._selection_vars[2])
             dlg = app.selection_dialog
             if dlg is None:
                 return
@@ -94,11 +98,10 @@ def main() -> None:
 
     elif args.state == "done":
         session = tmp / "out" / "dy收藏表情_20261223_000500"
-        (session / "发送用").mkdir(parents=True)
-        (session / "原图备份").mkdir()
-        (session / "发送用" / "表情_0001.gif").write_bytes(b"GIF89a")
-        zip_path = session.with_name(session.name + ".zip")
-        zip_path.write_bytes(b"PK")
+        (session / "表情").mkdir(parents=True)
+        (session / "表情" / "表情_0001.gif").write_bytes(b"GIF89a")
+        (session / "导出结果.html").write_text("<h1>导出结果</h1>", encoding="utf-8")
+        (session / "导出说明.txt").write_text("导出说明", encoding="utf-8")
 
         def feed() -> None:
             for msg in [
@@ -109,7 +112,6 @@ def main() -> None:
                 {"type": "panel", "state": "found", "count": 18},
                 {"type": "collected", "count": 18},
                 {"type": "phase", "phase": "select", "text": "正在生成缩略图，稍后即可勾选…"},
-                {"type": "preview_progress", "current": 18, "total": 18, "text": "已生成 18 / 18 张缩略图"},
                 {"type": "log", "text": "已读取爱心收藏 18 个，等待你勾选要导出的表情。", "level": "info"},
                 {"type": "log", "text": "你选择了 4 个表情，开始下载和转换；未勾选的将跳过。", "level": "info"},
                 {"type": "session", "dir": str(session)},
@@ -117,8 +119,8 @@ def main() -> None:
                 {"type": "progress", "current": 4, "total": 4, "text": "已处理 4/4：成功 4，失败 0"},
                 {"type": "done", "manifest": {
                     "found": 18, "selected": 4, "not_selected": 14,
-                    "succeeded": 4, "failed": 0,
-                    "session_dir": str(session), "zip": str(zip_path), "warnings": [],
+                    "succeeded": 4, "failed": 0, "over_limit": 0,
+                    "session_dir": str(session), "warnings": [],
                 }},
             ]:
                 app._handle_message(msg)
@@ -133,8 +135,8 @@ def main() -> None:
                 "00:00:31  你选择了 4 个表情，开始下载和转换。\n"
                 "00:00:32  [1/4] 表情_0001.gif  240×240  0.08MB\n"
                 "00:00:33  [4/4] 表情_0004.gif  240×240  0.32MB\n"
-                "00:00:34  ZIP 打包完成（4 MB）\n"
-                "00:00:34  导出完成。可点击“打开本次发送用文件夹”查看 GIF/PNG。\n",
+                "00:00:34  已生成导出结果页：导出结果.html；已生成说明：导出说明.txt\n"
+                "00:00:34  导出完成。可点击“打开本次导出文件夹”，双击“导出结果.html”查看结果页。\n",
             )
             app.log_text.configure(state="disabled")
 
@@ -150,8 +152,8 @@ def main() -> None:
                 "00:00:31  你选择了 4 个表情，开始下载和转换。\n"
                 "00:00:32  [1/4] 表情_0001.gif  240×240  0.08MB\n"
                 "00:00:33  [4/4] 表情_0004.gif  240×240  0.32MB\n"
-                "00:00:34  ZIP 打包完成（4 MB）\n"
-                "00:00:34  导出完成。可点击“打开本次发送用文件夹”查看 GIF/PNG。\n",
+                "00:00:34  已生成导出结果页：导出结果.html；已生成说明：导出说明.txt\n"
+                "00:00:34  导出完成。可点击“打开本次导出文件夹”，双击“导出结果.html”查看结果页。\n",
             )
             app.log_text.configure(state="disabled")
             _grab_window(root, out)

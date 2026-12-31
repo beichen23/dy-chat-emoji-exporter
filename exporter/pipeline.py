@@ -5,8 +5,8 @@ from __future__ import annotations
 import base64
 from dataclasses import dataclass
 from datetime import datetime
+from html import escape
 import io
-import json
 import os
 from pathlib import Path
 import shutil
@@ -14,7 +14,7 @@ import threading
 import time
 import traceback
 from typing import Any, Callable
-import zipfile
+from urllib.parse import quote
 
 from PIL import Image, ImageDraw
 
@@ -45,19 +45,11 @@ from .dy import (
 
 
 APP_NAME = "dy收藏表情导出工具"
-APP_VERSION = "1.4.1"
-MANIFEST_NAME = "manifest.json"
+APP_VERSION = "1.5.0"
 REPORT_NAME = "导出说明.txt"
-READY_DIR_NAME = "发送用"
-ORIGINAL_DIR_NAME = "原图备份"
-ORIGINAL_EXTENSIONS = {
-    "webp": ".webp",
-    "png": ".png",
-    "gif": ".gif",
-    "jpeg": ".jpg",
-    "bmp": ".bmp",
-    "tiff": ".tiff",
-}
+RESULT_NAME = "导出结果.html"
+READY_DIR_NAME = "表情"
+PREVIEW_BATCH_SIZE = 4
 
 
 class ExportCancelled(Exception):
@@ -91,6 +83,10 @@ class SelectionGate:
         self._keys = None
         self._rejected = True
         self._event.set()
+
+    @property
+    def decided(self) -> bool:
+        return self._event.is_set()
 
     def wait(self, cancel_event: Any) -> set[str] | None:
         while not self._event.wait(0.08):
@@ -126,6 +122,91 @@ def _make_preview_b64(data: bytes, max_side: int = 92) -> str:
         buf = io.BytesIO()
         canvas.save(buf, format="PNG", optimize=True)
     return base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+_JS_FETCH_PREVIEW_BATCH = r"""
+async (urls) => {
+  const one = async (url) => {
+    try {
+      const resp = await fetch(url, {credentials: "include", cache: "no-store"});
+      if (!resp.ok) return {ok: false, status: resp.status};
+      const bytes = new Uint8Array(await resp.arrayBuffer());
+      let binary = "";
+      const chunk = 0x8000;
+      for (let i = 0; i < bytes.length; i += chunk) {
+        binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+      }
+      return {ok: true, status: resp.status, b64: btoa(binary)};
+    } catch (err) {
+      return {ok: false, error: String(err)};
+    }
+  };
+  return await Promise.all(urls.map(one));
+}
+"""
+
+
+def _fetch_preview_batch(
+    context: Any, page: Any, items: list[StickerItem]
+) -> list[dict[str, Any]]:
+    """Fetch/decode up to four previews at once without touching Tk.
+
+    The browser's own fetch runs the four requests concurrently. Only this
+    worker thread handles the returned bytes; Pillow decoding stays here too.
+    A failed item gets one normal sequential retry so a transient network
+    failure does not unnecessarily turn into a placeholder.
+    """
+    if page is None or page.is_closed():
+        raise DyCollectionError("浏览器窗口已被关闭，无法继续生成预览。请重新开始并保持浏览器窗口打开。")
+    fetched: Any = None
+    batch_error = ""
+    try:
+        fetched = page.evaluate(_JS_FETCH_PREVIEW_BATCH, [item.url for item in items])
+    except Exception as exc:
+        if page.is_closed():
+            raise DyCollectionError("浏览器窗口已被关闭，无法继续生成预览。请重新开始并保持浏览器窗口打开。")
+        batch_error = f"{type(exc).__name__}: {str(exc).splitlines()[0][:140]}"
+
+    results: list[dict[str, Any]] = []
+    for pos, item in enumerate(items):
+        result = fetched[pos] if isinstance(fetched, list) and pos < len(fetched) else None
+        preview_b64: str | None = None
+        preview_error: str | None = None
+        if isinstance(result, dict) and result.get("ok") and result.get("b64"):
+            try:
+                data = base64.b64decode(str(result["b64"]))
+                if sniff_format(data) == "unknown":
+                    raise ExportError("返回内容不是可识别的图片")
+                preview_b64 = _make_preview_b64(data)
+            except Exception as exc:
+                preview_error = f"{type(exc).__name__}: {exc}"
+        else:
+            if isinstance(result, dict):
+                preview_error = str(result.get("status") or result.get("error") or "浏览器内抓取失败")
+            elif batch_error:
+                preview_error = batch_error
+            else:
+                preview_error = "浏览器内抓取未返回结果"
+
+        if preview_b64 is None:
+            # One conventional retry: context.request first, then page fetch.
+            if page is None or page.is_closed():
+                raise DyCollectionError("浏览器窗口已被关闭，无法继续生成预览。请重新开始并保持浏览器窗口打开。")
+            try:
+                data, _status = _download_bytes(context, page, item.url)
+                preview_b64 = _make_preview_b64(data)
+                preview_error = None
+            except DyCollectionError:
+                raise
+            except Exception as exc:
+                detail = f"{type(exc).__name__}: {str(exc).splitlines()[0][:120]}"
+                preview_error = f"{preview_error}; 重试失败: {detail}" if preview_error else detail
+        results.append({
+            "key": item.key,
+            "preview_b64": preview_b64,
+            "preview_error": preview_error,
+        })
+    return results
 
 
 def format_size(num_bytes: int) -> str:
@@ -239,17 +320,7 @@ async (url) => {
     raise ExportError(f"下载失败：{last_error or '未知错误'}")
 
 
-def _write_json(path: Path, data: Any) -> None:
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(tmp, path)
-
-
-def _write_report(
-    session_dir: Path,
-    manifest: dict[str, Any],
-    zip_name: str | None,
-) -> Path:
+def _write_report(session_dir: Path, manifest: dict[str, Any]) -> Path:
     path = session_dir / REPORT_NAME
     lines: list[str] = []
     lines.append(f"{APP_NAME} {APP_VERSION}")
@@ -257,11 +328,9 @@ def _write_report(
     lines.append(f"导出时间：{manifest.get('started_at', '')} ～ {manifest.get('finished_at', '')}")
     lines.append("")
     lines.append("文件夹说明")
-    lines.append(f"  {READY_DIR_NAME}/     已转换好的 GIF / PNG，用来发送或添加为表情")
-    lines.append(f"  {ORIGINAL_DIR_NAME}/   原始下载文件（多为 WebP），留作备份和重新转换")
-    lines.append(f"  {MANIFEST_NAME}        每个表情的来源、尺寸、帧数、体积和备注")
-    if zip_name:
-        lines.append(f"  {zip_name}  完整打包文件（含发送用、原图备份和说明）")
+    lines.append(f"  {READY_DIR_NAME}/      已转换好的 GIF / PNG，用来发送或添加为表情")
+    lines.append(f"  {RESULT_NAME}   带缩略图的导出结果页，双击用浏览器打开")
+    lines.append(f"  {REPORT_NAME}    本说明文件")
     lines.append("")
     lines.append("结果统计")
     lines.append(f"  爱心收藏发现：{manifest.get('found', 0)} 个")
@@ -269,16 +338,15 @@ def _write_report(
     lines.append(f"  未选择：{manifest.get('not_selected', 0)} 个")
     lines.append(f"  导出成功：{manifest.get('succeeded', 0)} 个")
     lines.append(f"  失败：{manifest.get('failed', 0)} 个")
-    lines.append(f"  发送用文件总体积：{format_size(int(manifest.get('ready_total_bytes', 0)))}")
-    lines.append(f"  原图备份总体积：{format_size(int(manifest.get('original_total_bytes', 0)))}")
+    lines.append(f"  导出结果总体积：{format_size(int(manifest.get('ready_total_bytes', 0)))}")
     lines.append(f"  单个文件体积上限：{format_size(int(manifest.get('max_bytes', DEFAULT_MAX_BYTES)))}")
     over_limit = int(manifest.get("over_limit", 0))
     if over_limit:
-        lines.append(f"  仍超过上限：{over_limit} 个（原因和备注见 manifest.json 或各文件的 note 字段）")
+        lines.append(f"  仍超过上限：{over_limit} 个（原因和备注见「导出结果.html」中各表情的说明）")
     lines.append("")
     lines.append("转换方式")
     lines.append("  · 来源：dy → 消息 → 聊天（自动打开首个聊天）→ 自动点击表情图标 → 爱心收藏标签。")
-    lines.append("  · 只导出你在缩略图勾选清单里选中的表情；未勾选的不会保存、转换或打包。")
+    lines.append("  · 只导出你在缩略图勾选清单里选中的表情；未勾选的不会保存或转换。")
     lines.append("    （为显示缩略图会临时读取图片，但未勾选的不会写入导出文件夹，内存中用完即丢。）")
     compression = manifest.get("compression") or {}
     strategy = str(compression.get("strategy") or COMPRESSION_QUALITY)
@@ -302,20 +370,19 @@ def _write_report(
     lines.append("  · 静态 WebP/PNG → PNG：保留透明背景；只有策略允许且 PNG 超过上限时才缩小。")
     if over_limit:
         lines.append("  · 有文件在策略允许的范围内处理后仍超过上限；它们没有被强行降到不可接受的低画质。")
-    lines.append("  · 原图不做任何修改，单独保存在「原图备份」中。")
+    lines.append("  · 只保存转换后的 GIF / PNG；不再保存原图备份，也不生成 ZIP 或 manifest.json。")
     lines.append("")
     lines.append("使用提示")
-    lines.append("  · 在wx或 QQ 中打开「发送用」里的 GIF/PNG，保存为自定义表情；")
+    lines.append("  · 在wx或 QQ 中打开「表情」文件夹里的 GIF/PNG，保存为自定义表情；")
     lines.append("    不同版本客户端对表情大小、尺寸和动态格式的支持可能不同。")
     lines.append("  · 想缩小本工具导出的 GIF，可在界面把体积上限改小（例如 1MB）后重新导出。")
-    lines.append("  · 每个文件的实际设置与是否达到目标体积见 manifest.json 的 note 字段。")
+    lines.append("  · 每个文件的实际设置和是否达到上限见「导出结果.html」中卡片下方的说明。")
     lines.append("")
     failures = [x for x in manifest.get("items", []) if x.get("status") != "ok"]
     if failures:
         lines.append("失败明细")
         for x in failures:
             lines.append(f"  - 表情 #{int(x.get('index', 0)) + 1:04d}：{x.get('error') or '未知错误'}")
-            lines.append(f"    链接：{x.get('source', {}).get('url', '')}")
         lines.append("")
     warnings = manifest.get("warnings") or []
     if warnings:
@@ -323,35 +390,115 @@ def _write_report(
         for w in warnings:
             lines.append(f"  - {w}")
         lines.append("")
-    path.write_text("\n".join(lines), encoding="utf-8-sig")
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8-sig")
     return path
 
 
-def _zip_session(session_dir: Path, zip_path: Path, log: Callable[[str], None]) -> None:
-    temp_path = zip_path.with_name(zip_path.name + ".part")
-    if temp_path.exists():
-        temp_path.unlink()
-    files: list[Path] = []
-    for p in sorted(session_dir.rglob("*")):
-        if p.is_file() and p.resolve() != zip_path.resolve():
-            files.append(p)
-    stored_ext = {".gif", ".png", ".webp", ".jpg", ".jpeg", ".zip"}
-    try:
-        with zipfile.ZipFile(temp_path, "w", allowZip64=True) as zf:
-            for i, p in enumerate(files, 1):
-                arc = p.relative_to(session_dir).as_posix()
-                compression = zipfile.ZIP_STORED if p.suffix.lower() in stored_ext else zipfile.ZIP_DEFLATED
-                zf.write(p, arcname=arc, compress_type=compression, compresslevel=None if compression == zipfile.ZIP_STORED else 6)
-                if i % 20 == 0 or i == len(files):
-                    log(f"正在打包 ZIP：{i}/{len(files)} 个文件")
-        os.replace(temp_path, zip_path)
-    except Exception:
-        try:
-            if temp_path.exists():
-                temp_path.unlink()
-        except Exception:
-            pass
-        raise
+def _write_result_html(session_dir: Path, manifest: dict[str, Any]) -> Path:
+    """Write a local, human-readable result page (no script, no JSON)."""
+    path = session_dir / RESULT_NAME
+    esc = lambda value: escape(str(value), quote=True)
+    items = list(manifest.get("items") or [])
+    cards: list[str] = []
+    for rec in items:
+        number = int(rec.get("index", 0)) + 1
+        title = f"表情 #{number:04d}"
+        if rec.get("status") == "ok" and rec.get("ready"):
+            ready = rec["ready"]
+            src = "/".join(quote(part) for part in str(ready.get("file", "")).split("/"))
+            kind = str(ready.get("format") or ready.get("kind") or "图片").upper()
+            frames = int(ready.get("frames") or 1)
+            meta = (
+                f"{int(ready.get('width') or 0)}×{int(ready.get('height') or 0)} px"
+                f" · {frames} 帧 · {format_size(int(ready.get('size_bytes') or 0))}"
+            )
+            tags = f'<span class="tag">{esc(kind)}</span>'
+            if ready.get("within_limit") is False:
+                tags += '<span class="tag warn">仍超过上限</span>'
+            note = str(ready.get("note") or "")
+            note_html = f'<p class="note">{esc(note)}</p>' if note else ""
+            cards.append(
+                '<article class="card">'
+                f'<div class="thumb"><img loading="lazy" src="{esc(src)}" alt="{esc(title)}"></div>'
+                f'<div class="card-head"><strong>{esc(title)}</strong><span class="tags">{tags}</span></div>'
+                f'<p class="meta">{esc(meta)}</p>{note_html}'
+                '</article>'
+            )
+        else:
+            err = str(rec.get("error") or "未知错误")
+            cards.append(
+                '<article class="card failed">'
+                f'<div class="thumb fail-mark">×<span>未能导出</span></div>'
+                f'<div class="card-head"><strong>{esc(title)}</strong>'
+                '<span class="tag bad">失败</span></div>'
+                f'<p class="error">{esc(err)}</p>'
+                '</article>'
+            )
+    warnings = [str(w) for w in (manifest.get("warnings") or []) if str(w)]
+    css = r"""
+:root { color-scheme: light; }
+* { box-sizing: border-box; }
+body { margin: 0; font-family: "Microsoft YaHei UI", "PingFang SC", "Segoe UI", sans-serif; color: #172033; background: #f1f4f8; }
+main { max-width: 1180px; margin: 0 auto; padding: 30px 24px 44px; }
+header { background: #111d33; color: #fff; border-radius: 14px; padding: 22px 26px; }
+h1 { margin: 0; font-size: 24px; letter-spacing: .5px; }
+header p { margin: 8px 0 0; color: #bec9dd; font-size: 13px; }
+.stats { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 16px; }
+.stat { background: #1c2c48; border-radius: 8px; padding: 7px 12px; font-size: 13px; color: #e6edf8; }
+.stat b { color: #fff; font-size: 16px; margin-right: 3px; }
+.warnbox { background: #fff7df; border: 1px solid #eedfaf; border-radius: 10px; padding: 12px 16px; margin-top: 16px; color: #715613; font-size: 13px; }
+.note-top { margin: 14px 2px 0; font-size: 13px; color: #51617a; line-height: 1.7; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(206px, 1fr)); gap: 14px; margin-top: 16px; }
+.card { background: #fff; border: 1px solid #dbe2eb; border-radius: 12px; padding: 12px; min-width: 0; }
+.thumb { height: 176px; display: flex; align-items: center; justify-content: center; background: #f7f8fb; border-radius: 8px; overflow: hidden; }
+.thumb img { max-width: 100%; max-height: 170px; width: auto; height: auto; object-fit: contain; }
+.card-head { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-top: 10px; font-size: 13px; }
+.tags { display: inline-flex; gap: 4px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
+.tag { background: #eaf1fd; color: #285796; border-radius: 5px; padding: 2px 6px; font-size: 11px; font-weight: bold; }
+.tag.warn { background: #fff1c9; color: #8a6100; }
+.tag.bad { background: #feecec; color: #a22929; }
+.meta { margin: 6px 0 0; font-size: 11px; color: #56657b; }
+.note { margin: 7px 0 0; font-size: 11px; line-height: 1.55; color: #51617a; word-break: break-word; }
+.failed .thumb { flex-direction: column; gap: 5px; color: #98a5b8; font-size: 44px; font-weight: 300; }
+.fail-mark span { font-size: 12px; font-weight: normal; }
+.error { margin: 8px 0 0; font-size: 11px; line-height: 1.55; color: #a22929; word-break: break-word; }
+footer { margin-top: 24px; color: #76859a; font-size: 12px; }
+"""
+    parts: list[str] = [
+        '<!doctype html>',
+        '<html lang="zh-CN">',
+        '<head>',
+        '<meta charset="utf-8">',
+        '<meta name="viewport" content="width=device-width, initial-scale=1">',
+        '<title>dy收藏表情导出结果</title>',
+        f'<style>{css}</style>',
+        '</head>',
+        '<body><main>',
+        '<header>',
+        '<h1>dy收藏表情导出结果</h1>',
+        f'<p>{esc(APP_NAME)} {esc(APP_VERSION)} · 导出时间：{esc(manifest.get("started_at", ""))} ～ {esc(manifest.get("finished_at", ""))}</p>',
+        '<div class="stats">',
+        f'<span class="stat"><b>{int(manifest.get("found", 0))}</b>爱心收藏</span>',
+        f'<span class="stat"><b>{int(manifest.get("selected", 0))}</b>已选择</span>',
+        f'<span class="stat"><b>{int(manifest.get("succeeded", 0))}</b>成功</span>',
+        f'<span class="stat"><b>{int(manifest.get("failed", 0))}</b>失败</span>',
+        f'<span class="stat"><b>{esc(format_size(int(manifest.get("ready_total_bytes", 0))))}</b>导出总体积</span>',
+        '</div></header>',
+        '<p class="note-top">带缩略图的导出结果。图片来自同目录的「表情」文件夹，请保持相对位置不变。<br>'
+        '体积上限只是上限，不是压缩目标；超限时按所选策略处理，处理后在允许范围内仍超限的会明确标注。</p>',
+    ]
+    if warnings:
+        parts.append('<div class="warnbox"><strong>提示</strong><ul>')
+        for warning in warnings:
+            parts.append(f'<li>{esc(warning)}</li>')
+        parts.append('</ul></div>')
+    parts.append('<section class="grid">')
+    parts.extend(cards)
+    parts.append('</section>')
+    parts.append('<footer>双击「表情」里的文件即可用于发送；不同版本的客户端对大小、尺寸和动态格式的支持可能不同。</footer>')
+    parts.append('</main></body></html>')
+    path.write_text("\n".join(parts) + "\n", encoding="utf-8")
+    return path
 
 
 def run_export(
@@ -360,7 +507,7 @@ def run_export(
     cancel_event: threading.Event | Any,
     selection: SelectionGate | None = None,
 ) -> dict[str, Any]:
-    """Run login → collect → thumbnails/selection → convert selected → ZIP.
+    """Run login → collect → thumbnails/selection → convert selected.
 
     The function blocks in the calling worker thread. UI messages are sent
     through ``emit``; this function never touches Tk.
@@ -373,7 +520,6 @@ def run_export(
     profile_dir.mkdir(parents=True, exist_ok=True)
 
     session_dir: Path | None = None
-    zip_path: Path | None = None
     context: Any = None
     policy = CompressionPolicy(
         strategy=config.compression_strategy,
@@ -392,7 +538,6 @@ def run_export(
         "succeeded": 0,
         "failed": 0,
         "ready_total_bytes": 0,
-        "original_total_bytes": 0,
         "max_bytes": int(config.max_bytes),
         "compression": policy.to_dict(),
         "over_limit": 0,
@@ -464,66 +609,87 @@ def run_export(
                     # No interactive selector (automation / self-test): use all.
                     selected_keys = {item.key for item in items}
                 else:
-                    _log(emit, "正在为每个表情下载缩略图并生成勾选清单，请稍候…")
+                    _log(emit, f"已读取 {len(items)} 个爱心收藏，勾选清单会立即打开；缩略图将在后台分批加载。")
                     _emit(emit, {
                         "type": "phase",
                         "phase": "select",
-                        "text": f"正在生成 {len(items)} 个表情的缩略图，请稍候…",
+                        "text": f"已读取 {len(items)} 个表情：正在打开勾选清单并加载缩略图…",
                     })
-                    previews: list[dict[str, Any]] = []
+                    initial_items = [
+                        {
+                            "key": item.key,
+                            "number": idx,
+                            "animated_hint": item.animated_hint,
+                            "preview_b64": None,
+                            "preview_error": None,
+                            "loading": True,
+                        }
+                        for idx, item in enumerate(items, 1)
+                    ]
+                    _emit(emit, {
+                        "type": "selection_request",
+                        "items": initial_items,
+                        "total": len(items),
+                        "placeholder_b64": _placeholder_preview_b64(),
+                        "preview_loading": True,
+                    })
+                    # Deliberately emit the request before any network work:
+                    # the dialog opens immediately using placeholders, and each
+                    # completed batch of at most four previews updates only the
+                    # affected cards in place.
                     preview_failed = 0
-                    for pidx, item in enumerate(items, 1):
+                    preview_loaded = 0
+                    while preview_loaded < len(items):
                         if cancel_event.is_set():
                             raise CollectionCancelled()
-                        if context is None or page.is_closed():
-                            raise DyCollectionError(
-                                "浏览器窗口已被关闭，无法继续生成预览。请重新开始。"
-                            )
+                        if selection.decided:
+                            # The user already confirmed (possibly using some
+                            # placeholders). Do not keep them waiting for the
+                            # rest of the thumbnails.
+                            break
+                        batch = items[preview_loaded:preview_loaded + PREVIEW_BATCH_SIZE]
+                        batch_results = _fetch_preview_batch(context, page, batch)
+                        updates: list[dict[str, Any]] = []
+                        for result in batch_results:
+                            preview_failed += 1 if result.get("preview_error") else 0
+                            preview_loaded += 1
+                            updates.append({
+                                "key": result["key"],
+                                "preview_b64": result.get("preview_b64"),
+                                "preview_error": result.get("preview_error"),
+                                "loading": False,
+                            })
+                        _emit(emit, {
+                            "type": "preview_updates",
+                            "updates": updates,
+                            "current": preview_loaded,
+                            "total": len(items),
+                            "preview_failed": preview_failed,
+                        })
                         _emit(emit, {
                             "type": "preview_progress",
-                            "current": pidx,
+                            "current": preview_loaded,
                             "total": len(items),
-                            "text": f"生成预览 {pidx}/{len(items)}…",
-                        })
-                        preview_b64 = _placeholder_preview_b64()
-                        preview_error: str | None = None
-                        try:
-                            pdata, _pstatus = _download_bytes(context, page, item.url)
-                            preview_b64 = _make_preview_b64(pdata)
-                        except CollectionCancelled:
-                            raise
-                        except Exception as exc:
-                            preview_failed += 1
-                            preview_error = f"{type(exc).__name__}: {exc}"
-                            if preview_failed <= 3:
-                                _log(emit, f"第 {pidx} 个表情缩略图生成失败（仍可勾选，导出时会重试）：{preview_error}")
-                        previews.append({
-                            "key": item.key,
-                            "preview_b64": preview_b64,
-                            "preview_error": preview_error,
-                            "animated_hint": item.animated_hint,
+                            "text": f"正在加载缩略图 {preview_loaded}/{len(items)}…",
                         })
                     if cancel_event.is_set():
                         raise CollectionCancelled()
-                    if preview_failed:
-                        manifest["warnings"].append(
-                            f"有 {preview_failed} 个表情在预览阶段未能生成缩略图；"
-                            "仍可勾选，转换阶段会重新下载和验证。"
-                        )
-                        _log(emit, f"预览生成完成，其中 {preview_failed} 个下载失败（已用占位图显示，仍可选择重试）。")
-                    else:
-                        _log(emit, "预览生成完成，请在清单中勾选要导出的表情。")
-                    _emit(emit, {
-                        "type": "selection_request",
-                        "items": previews,
-                        "total": len(items),
-                        "preview_failed": preview_failed,
-                    })
+                    if not selection.decided:
+                        if preview_failed:
+                            manifest["warnings"].append(
+                                f"有 {preview_failed} 个表情在预览阶段未能生成缩略图；"
+                                "仍可勾选，转换阶段会重新下载和验证。"
+                            )
+                            _log(emit, f"缩略图加载完成，其中 {preview_failed} 个下载失败（仍可选择，转换时会重试）。")
+                        else:
+                            _log(emit, "缩略图加载完成，请在清单中筛选、翻页并勾选要导出的表情。")
+                        _emit(emit, {
+                            "type": "previews_done",
+                            "total": len(items),
+                            "loaded": preview_loaded,
+                            "preview_failed": preview_failed,
+                        })
                     selected_keys = selection.wait(cancel_event)
-                    # The thumbnails were only needed while the checklist was
-                    # open. Do not keep the downloaded preview data around
-                    # while converting the chosen items.
-                    del previews
                     if selected_keys is None:
                         raise CollectionCancelled()
                     if not selected_keys:
@@ -538,9 +704,7 @@ def run_export(
 
                 session_dir = create_session_directory(output_root)
                 ready_dir = session_dir / READY_DIR_NAME
-                original_dir = session_dir / ORIGINAL_DIR_NAME
                 ready_dir.mkdir(parents=True, exist_ok=True)
-                original_dir.mkdir(parents=True, exist_ok=True)
                 manifest["session_dir"] = str(session_dir)
                 _emit(emit, {"type": "session", "dir": str(session_dir)})
                 _log(emit, f"导出文件夹：{session_dir}")
@@ -548,11 +712,15 @@ def run_export(
 
                 successful = 0
                 failed = 0
+                browser_closed_message = (
+                    "浏览器窗口已被关闭，无法继续下载。请重新开始，并在转换完成前"
+                    "保持程序打开的专用浏览器窗口不要关闭。"
+                )
+                browser_closed = False
+                browser_closed_logged = False
                 for idx, item in enumerate(items, 1):
                     if cancel_event.is_set():
                         raise CollectionCancelled()
-                    if context is None or page.is_closed():
-                        raise DyCollectionError("浏览器窗口已被关闭，无法继续下载。请重新开始。")
                     base_name = f"表情_{idx:04d}"
                     record: dict[str, Any] = {
                         "index": idx - 1,
@@ -563,6 +731,23 @@ def run_export(
                         "ready": None,
                         "error": None,
                     }
+                    if browser_closed or context is None or page.is_closed():
+                        browser_closed = True
+                        failed += 1
+                        record["error"] = browser_closed_message
+                        if not browser_closed_logged:
+                            _log(emit, browser_closed_message)
+                            browser_closed_logged = True
+                        manifest["items"].append(record)
+                        manifest["succeeded"] = successful
+                        manifest["failed"] = failed
+                        _emit(emit, {
+                            "type": "progress",
+                            "current": idx,
+                            "total": len(items),
+                            "text": f"已处理 {idx}/{len(items)}：成功 {successful}，失败 {failed}",
+                        })
+                        continue
                     _emit(emit, {
                         "type": "progress",
                         "current": idx,
@@ -572,17 +757,8 @@ def run_export(
                     try:
                         data, status = _download_bytes(context, page, item.url)
                         fmt = sniff_format(data)
-                        ext = ORIGINAL_EXTENSIONS.get(fmt)
-                        if ext is None:
-                            raise ExportError(f"不支持的原始格式：{fmt}")
-                        orig_path = original_dir / (base_name + ext)
-                        orig_path.write_bytes(data)
-                        record["original"] = {
-                            "file": f"{ORIGINAL_DIR_NAME}/{orig_path.name}",
-                            "format": fmt,
-                            "size_bytes": len(data),
-                            "http_status": status,
-                        }
+                        if fmt == "unknown":
+                            raise ExportError("下载到的内容不是可识别的图片格式")
                         out, result = convert_bytes_to_files(
                             data,
                             ready_dir / base_name,
@@ -610,13 +786,17 @@ def run_export(
                             "original_height": result.original_height,
                             "original_frames": result.original_frames,
                         }
-                        record["original"]["width"] = result.original_width
-                        record["original"]["height"] = result.original_height
-                        record["original"]["frames"] = result.original_frames
+                        record["original"] = {
+                            "format": fmt,
+                            "size_bytes": len(data),
+                            "http_status": status,
+                            "width": result.original_width,
+                            "height": result.original_height,
+                            "frames": result.original_frames,
+                        }
                         record["status"] = "ok"
                         successful += 1
                         manifest["ready_total_bytes"] += result.size_bytes
-                        manifest["original_total_bytes"] += len(data)
                         if not result.within_limit:
                             manifest["over_limit"] += 1
                         note = f"（{result.note}）" if result.note else ""
@@ -628,8 +808,15 @@ def run_export(
                         raise
                     except Exception as exc:
                         failed += 1
-                        record["error"] = f"{type(exc).__name__}: {exc}"
-                        _log(emit, f"[{idx}/{len(items)}] 失败：{record['error']}")
+                        if page.is_closed():
+                            browser_closed = True
+                            record["error"] = browser_closed_message
+                            if not browser_closed_logged:
+                                _log(emit, browser_closed_message)
+                                browser_closed_logged = True
+                        else:
+                            record["error"] = f"{type(exc).__name__}: {exc}"
+                            _log(emit, f"[{idx}/{len(items)}] 失败：{record['error']}")
                     manifest["items"].append(record)
                     manifest["succeeded"] = successful
                     manifest["failed"] = failed
@@ -641,38 +828,53 @@ def run_export(
                     })
 
                 manifest["finished_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                _emit(emit, {"type": "phase", "phase": "package", "text": "正在写入清单、说明并打包 ZIP..."})
-                _write_json(session_dir / MANIFEST_NAME, manifest)
-                zip_path = output_root / (session_dir.name + ".zip")
-                zip_name: str | None = zip_path.name
-                # The report must be written before zipping so it is included in
-                # the archive; it is rewritten below if ZIP packaging fails.
-                _write_report(session_dir, manifest, zip_name)
-                try:
-                    _zip_session(session_dir, zip_path, lambda t: _log(emit, t))
-                    zip_name = zip_path.name
-                    manifest["zip"] = str(zip_path)
-                    manifest["zip_size_bytes"] = zip_path.stat().st_size
-                    _write_json(session_dir / MANIFEST_NAME, manifest)
-                    _log(emit, f"ZIP 打包完成：{zip_path.name}（{format_size(zip_path.stat().st_size)}）")
-                except Exception as exc:
-                    manifest["warnings"].append(f"ZIP 打包失败：{type(exc).__name__}: {exc}")
-                    _log(emit, f"ZIP 打包失败（文件夹中的结果仍然保留）：{exc}")
-                    manifest["zip"] = None
-                    _write_json(session_dir / MANIFEST_NAME, manifest)
-                _write_report(session_dir, manifest, zip_name if manifest.get("zip") else None)
-                # Rewrite manifest one last time (report omitted self-reference).
-                _write_json(session_dir / MANIFEST_NAME, manifest)
                 if successful == 0:
-                    raise ExportError(
-                        "没有成功导出任何表情。失败原因已写入导出说明.txt：\n"
-                        + str(session_dir)
+                    errors = [
+                        str(r.get("error")) for r in manifest["items"]
+                        if r.get("status") == "failed" and r.get("error")
+                    ]
+                    reasons: list[tuple[str, int]] = []
+                    for error in errors:
+                        for pos, (known, count) in enumerate(reasons):
+                            if known == error:
+                                reasons[pos] = (known, count + 1)
+                                break
+                        else:
+                            reasons.append((error, 1))
+                    if not reasons:
+                        reasons.append(("未知错误", 1))
+                    detail_lines = [
+                        f"- {error}" + (f"（{count} 个）" if count > 1 else "")
+                        for error, count in reasons
+                    ]
+                    try:
+                        shutil.rmtree(session_dir)
+                        cleaned = True
+                    except Exception:
+                        cleaned = False
+                    message = (
+                        "没有成功导出任何表情。"
+                        + ("本次未保留空导出文件夹。" if cleaned else "未能自动清理本次空的导出文件夹。")
+                        + "\n失败原因：\n"
+                        + "\n".join(detail_lines)
                     )
+                    _log(emit, message)
+                    session_dir = None
+                    _emit(emit, {"type": "session", "dir": ""})
+                    raise ExportError(message)
+                if failed:
+                    manifest["warnings"].append(
+                        f"有 {failed} 个表情未能导出；它们仍列在导出结果页中，可滚动查看失败原因。"
+                    )
+                _emit(emit, {"type": "phase", "phase": "package", "text": "正在生成导出结果页与导出说明..."})
+                html_path = _write_result_html(session_dir, manifest)
+                report_path = _write_report(session_dir, manifest)
+                _log(emit, f"已生成导出结果页：{html_path.name}；已生成说明：{report_path.name}")
                 if cancel_event.is_set():
                     raise CollectionCancelled()
                 summary = f"全部完成：成功 {successful} 个，失败 {failed} 个。"
                 if manifest["over_limit"]:
-                    summary += f" 其中 {manifest['over_limit']} 个在策略允许的压缩后仍超过上限，详见导出说明。"
+                    summary += f" 其中 {manifest['over_limit']} 个在策略允许的压缩后仍超过上限，详见导出结果页。"
                 _log(emit, summary)
                 return manifest
             finally:
@@ -688,19 +890,12 @@ def run_export(
                 _log(emit, "已取消并清理本次未完成的导出文件夹。")
             except Exception:
                 pass
-        if zip_path is not None:
-            try:
-                zip_path.unlink(missing_ok=True)
-            except Exception:
-                pass
+            _emit(emit, {"type": "session", "dir": ""})
         raise ExportCancelled("已取消导出。")
     except ExportCancelled:
         raise
     except (BrowserUnavailable, DyCollectionError, ExportError):
         raise
-    finally:
-        if session_dir is not None:
-            pass
 
 
 def worker_main(
